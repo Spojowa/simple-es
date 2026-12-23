@@ -1,0 +1,75 @@
+package io.simplees.core.store
+
+import io.simplees.core.NewEvent
+import io.simplees.core.RecordedEvent
+import io.simplees.core.Revision
+import io.simplees.core.StreamId
+import io.simplees.core.StreamSlice
+
+/** Called after a transaction that added events to [StreamId] has committed. */
+fun interface CommitListener {
+    fun onCommit(stream: StreamId)
+}
+
+/** Serialized aggregate state at [revision]. A snapshot is only a cache and can always be deleted. */
+data class Snapshot(val revision: Revision, val schemaVersion: Int, val payload: String)
+
+interface EventStore {
+    /**
+     * Appends [events] atomically and schedules every projection interested in the stream.
+     *
+     * @param expected revision the caller based its decision on, or null to append regardless
+     * @throws io.simplees.core.ConcurrencyException if the stream is not at [expected]
+     * @throws StoreSealedException if the store no longer accepts writes
+     */
+    fun append(stream: StreamId, expected: Revision?, events: List<NewEvent<Any>>): List<RecordedEvent<Any>>
+
+    /** Reads events with versions in `(afterVersion, toVersion]`. An unknown stream is empty at [Revision.NONE]. */
+    fun read(stream: StreamId, afterVersion: Long = 0, toVersion: Long = Long.MAX_VALUE): StreamSlice
+
+    /**
+     * Replaces the whole history of a stream with the result of [transform]. The original events are archived.
+     *
+     * Rebuildable projections are reset for this stream and replayed. Projections with
+     * [io.simplees.core.projection.Rollout.HANDOVER] never see the rewritten events, so they must have no
+     * pending work for the stream; otherwise this throws [IllegalStateException].
+     */
+    fun replaceStream(stream: StreamId, transform: (List<RecordedEvent<Any>>) -> List<NewEvent<Any>>): Revision
+
+    fun loadSnapshot(stream: StreamId): Snapshot?
+
+    /** Saves [snapshot] unless a newer one exists. */
+    fun saveSnapshot(stream: StreamId, snapshot: Snapshot)
+
+    /** Runs [block] in a transaction, joining the current one if there is one. */
+    fun <T> transaction(block: () -> T): T
+
+    fun addCommitListener(listener: CommitListener)
+}
+
+/** Life cycle of a store that is being replaced by another one. */
+enum class StoreState {
+    /** Normal operation. */
+    ACTIVE,
+
+    /** Readable, but rejects writes while the last events are copied to the successor. */
+    SEALED,
+
+    /** The successor has everything and must be used instead. This state is final. */
+    MIGRATED,
+}
+
+class StoreSealedException : RuntimeException("The event store is sealed and does not accept writes")
+
+/** An event store that can be shut down for writes, which is needed to migrate away from it. */
+interface SealableEventStore : EventStore {
+    fun state(): StoreState
+
+    /** Waits for running appends, then rejects new ones. */
+    fun seal()
+
+    /** Accepts writes again after [seal]. Fails if the migration has completed. */
+    fun unseal()
+
+    fun markMigrated()
+}
