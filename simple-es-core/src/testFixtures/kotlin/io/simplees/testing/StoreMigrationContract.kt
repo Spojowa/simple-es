@@ -82,6 +82,22 @@ abstract class StoreMigrationContract {
     }
 
     @Test
+    fun `a decision made on the old store is not written to the new one`() {
+        accounts.handle(id, OpenAccount("Ada"))
+        accounts.handle(id, Deposit(10))
+        val decidedOn = accounts.load(id).revision
+        val migration = StoreMigration("copy", old.events, old.projections, new.events)
+        ProjectionRunner(old.events, old.projections, listOf(migration.replication)).runUntilIdle()
+        migration.cutOver()
+
+        // Same version in both stores, but the new one may give it another meaning.
+        assertThat(accounts.load(id).version).isEqualTo(decidedOn.version)
+        assertThatThrownBy {
+            switchable.append(accounts.streamId(id), decidedOn, listOf(NewEvent(MoneyDeposited(1))))
+        }.isInstanceOf(ConcurrencyException::class.java)
+    }
+
+    @Test
     fun `follows a stream whose history is replaced in the old store`() {
         val migration = StoreMigration("copy", old.events, old.projections, new.events)
         val replicator = ProjectionRunner(old.events, old.projections, listOf(migration.replication))

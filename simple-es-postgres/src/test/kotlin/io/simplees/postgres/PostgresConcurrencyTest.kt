@@ -120,6 +120,32 @@ class PostgresConcurrencyTest {
     }
 
     @Test
+    fun `a handover waits for running handlers`() {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val v1 = CountingProjection(1, Rollout.HANDOVER) {
+            entered.countDown()
+            release.await(20, TimeUnit.SECONDS)
+        }
+        val v2 = CountingProjection(2, Rollout.HANDOVER)
+        runner(v1).use { runner ->
+            runner.start()
+            await("the first version is registered") { store.projections.status(v1.id) != null }
+            store.projections.register(v2)
+            accounts.handle(UUID.randomUUID(), OpenAccount("Ada"))
+            assertThat(entered.await(10, TimeUnit.SECONDS)).isTrue()
+
+            val handover = thread { store.projections.handover(v2.id) }
+            handover.join(300)
+            assertThat(handover.isAlive).describedAs("the handover is waiting").isTrue()
+            release.countDown()
+            handover.join(5_000)
+            assertThat(handover.isAlive).isFalse()
+        }
+        assertThat(store.projections.liveVersion("counting")).isEqualTo(2)
+    }
+
+    @Test
     fun `new projection versions registered under load miss nothing`() {
         val ids = ConcurrentHashMap.newKeySet<UUID>()
         val finished = AtomicBoolean()
