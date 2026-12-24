@@ -91,6 +91,16 @@ abstract class RaceContract {
     }
 
     @Test
+    fun `a command that is sent twice at the same time is handled once and both senders succeed`() {
+        accounts.handle(id, OpenAccount("Ada"))
+        val slow = stoppingAccounts { elsewhere { accounts.handle(id, Deposit(10), commandId = "request-1") } }
+
+        assertThat(slow.handle(id, Deposit(10), commandId = "request-1").state.balance).isEqualTo(10)
+
+        assertThat(accounts.load(id).version).isEqualTo(2)
+    }
+
+    @Test
     fun `gives up when every attempt is overtaken`() {
         accounts.handle(id, OpenAccount("Ada"))
         val slow = stoppingAccounts { elsewhere { accounts.handle(id, Deposit(1)) } }

@@ -72,6 +72,12 @@ class SwitchableEventStore(private val old: SealableEventStore, private val new:
         }
     }
 
+    override fun hasCommand(stream: StreamId, commandId: String) = current().hasCommand(stream, commandId)
+
+    override fun copiesOf(stream: StreamId) = current().copiesOf(stream)
+
+    override fun purgeArchive(stream: StreamId) = current().purgeArchive(stream)
+
     override fun <T> transaction(block: () -> T): T = current().transaction(block)
 
     override fun addCommitListener(listener: CommitListener) {

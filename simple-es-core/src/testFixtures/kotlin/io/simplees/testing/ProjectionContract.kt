@@ -1,7 +1,9 @@
 package io.simplees.testing
 
 import io.simplees.core.AggregateRepository
+import io.simplees.core.EventMetadata
 import io.simplees.core.NewEvent
+import io.simplees.core.PersonalDataEraser
 import io.simplees.core.RecordedEvent
 import io.simplees.core.StreamId
 import io.simplees.core.UnknownEventException
@@ -21,6 +23,7 @@ import io.simplees.samples.AccountOpened
 import io.simplees.samples.BalanceProjection
 import io.simplees.samples.Deposit
 import io.simplees.samples.MoneyDeposited
+import io.simplees.samples.MoneyWithdrawn
 import io.simplees.samples.OpenAccount
 import io.simplees.samples.RequestTransfer
 import io.simplees.samples.Transfer
@@ -445,6 +448,66 @@ abstract class ProjectionContract {
     private val transfers by lazy { AggregateRepository(Transfer, store.events) }
     private val process by lazy {
         ProcessManagerProjection(TransferProcess(), store.events, CommandGateway(listOf(accounts, transfers)))
+    }
+
+    @Test
+    fun `everything a request leads to shares its correlation id`() {
+        val transfers = AggregateRepository(Transfer, store.events)
+        val process = ProcessManagerProjection(TransferProcess(), store.events, CommandGateway(listOf(accounts, transfers)))
+        val runner = runner(process)
+        runner.runUntilIdle()
+        open(ada, 100)
+        open(grace)
+        val id = UUID.randomUUID()
+        transfers.handle(
+            id, RequestTransfer(ada, grace, 30), mapOf(EventMetadata.CORRELATION_ID to "request-7"), commandId = "command-7",
+        )
+        runner.runUntilIdle()
+
+        val requested = store.events.read(transfers.streamId(id)).events.first()
+        val withdrawn = store.events.read(accounts.streamId(ada)).events.last()
+        val completed = store.events.read(transfers.streamId(id)).events.last()
+        assertThat(completed.version).isEqualTo(2)
+        assertThat(listOf(withdrawn, completed).map { it.metadata[EventMetadata.CORRELATION_ID] }).containsOnly("request-7")
+        assertThat(withdrawn.metadata[EventMetadata.CAUSATION_ID]).isEqualTo(requested.id.toString())
+        assertThat(withdrawn.metadata).doesNotContainKey(EventMetadata.COMMAND_ID)
+    }
+
+    @Test
+    fun `personal data is erased from events, copies and read models`() {
+        val transfers = AggregateRepository(Transfer, store.events)
+        val process = ProcessManagerProjection(TransferProcess(), store.events, CommandGateway(listOf(accounts, transfers)))
+        val amounts = mutableMapOf<UUID, List<Any>>()
+        val readModel = object : AggregateProjection<AccountEvent>(Account, "amounts") {
+            override fun project(id: UUID, events: List<RecordedEvent<AccountEvent>>) {
+                amounts.merge(id, events.map { it.event }, List<Any>::plus)
+            }
+
+            override fun reset(id: UUID) {
+                amounts.remove(id)
+            }
+        }
+        val runner = runner(process, readModel)
+        runner.runUntilIdle()
+        open(ada, 777)
+        open(grace)
+        val id = UUID.randomUUID()
+        transfers.handle(id, RequestTransfer(ada, grace, 777))
+        runner.runUntilIdle()
+
+        val stream = accounts.streamId(ada)
+        val eraser = PersonalDataEraser(store.events) { if (it is MoneyWithdrawn) it.copy(amount = 0) else it }
+        assertThat(store.events.copiesOf(stream)).hasSize(1)
+        eraser.erase(stream)
+        runner.runUntilIdle()
+
+        val copies = store.events.copiesOf(stream).flatMap { store.events.read(it).events }
+        val everything = store.events.read(stream).events + copies
+        assertThat(everything.map { it.event }.filterIsInstance<MoneyWithdrawn>()).hasSize(2).allMatch { it.amount == 0L }
+        assertThat(copies.map { it.event }).contains(TransferRequested(ada, grace, 777))
+        assertThat(amounts.getValue(ada).filterIsInstance<MoneyWithdrawn>()).allMatch { it.amount == 0L }
+        assertThat(store.events.purgeArchive(stream)).describedAs("left in the archive").isZero()
+        assertThat(transfers.load(id).state).isEqualTo(TransferState.COMPLETED)
     }
 
     @Test

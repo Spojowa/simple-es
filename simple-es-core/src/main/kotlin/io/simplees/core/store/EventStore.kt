@@ -48,6 +48,15 @@ interface EventStore {
     /** Saves [snapshot] unless a newer one exists. */
     fun saveSnapshot(stream: StreamId, snapshot: Snapshot)
 
+    /** Whether [stream] has an event caused by the command [commandId]. */
+    fun hasCommand(stream: StreamId, commandId: String): Boolean
+
+    /** Streams of process managers that hold copies of events from [stream]. */
+    fun copiesOf(stream: StreamId): List<StreamId>
+
+    /** Deletes the original events that [replaceStream] has archived, and returns their number. This is final. */
+    fun purgeArchive(stream: StreamId): Int
+
     /** Runs [block] in a transaction, joining the current one if there is one. */
     fun <T> transaction(block: () -> T): T
 

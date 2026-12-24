@@ -104,3 +104,19 @@ CREATE TABLE ${es.tables}projection_queue (
 CREATE INDEX ${es.prefix}projection_queue_due_idx ON ${es.tables}projection_queue (projection_id, priority, available_at, task_id);
 CREATE INDEX ${es.prefix}projection_queue_stream_idx ON ${es.tables}projection_queue (stream_id, projection_id);
 --rollback DROP TABLE ${es.tables}projection_queue, ${es.tables}projection_progress, ${es.tables}projection;
+
+--changeset simple-es:3-event-ids
+-- The defaults stay, because instances of an older version do not fill the column while they are being replaced.
+ALTER TABLE ${es.tables}event ADD COLUMN event_id UUID NOT NULL DEFAULT gen_random_uuid();
+ALTER TABLE ${es.tables}event_archive ADD COLUMN event_id UUID NOT NULL DEFAULT gen_random_uuid();
+CREATE INDEX IF NOT EXISTS ${es.prefix}event_id_idx ON ${es.tables}event (event_id);
+CREATE INDEX IF NOT EXISTS ${es.prefix}event_type_idx ON ${es.tables}event (event_type, schema_version, position);
+CREATE INDEX IF NOT EXISTS ${es.prefix}event_time_idx ON ${es.tables}event USING brin (recorded_at);
+CREATE INDEX IF NOT EXISTS ${es.prefix}event_correlation_idx ON ${es.tables}event ((metadata ->> 'correlation-id'), position)
+    WHERE metadata ->> 'correlation-id' IS NOT NULL;
+CREATE INDEX IF NOT EXISTS ${es.prefix}event_command_idx ON ${es.tables}event (stream_id, (metadata ->> 'command-id'))
+    WHERE metadata ->> 'command-id' IS NOT NULL;
+CREATE INDEX IF NOT EXISTS ${es.prefix}event_source_idx ON ${es.tables}event ((metadata ->> 'source-stream'))
+    WHERE metadata ->> 'source-stream' IS NOT NULL;
+-- Without the column the remaining indexes do no harm, so a rollback leaves them.
+--rollback ALTER TABLE ${es.tables}event DROP COLUMN event_id; ALTER TABLE ${es.tables}event_archive DROP COLUMN event_id;

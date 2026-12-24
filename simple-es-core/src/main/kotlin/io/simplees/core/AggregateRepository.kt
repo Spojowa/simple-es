@@ -60,26 +60,42 @@ class AggregateRepository<C : Any, S : Any, E : Any>(
      * When another writer changes the aggregate in the meantime, nothing is stored and this throws
      * [ConcurrencyException]. Pass more [attempts] to have the command decided again on the new state instead, which
      * suits commands that do not depend on what the caller has seen before.
+     *
+     * @param expected revision the caller has seen, for example when the user opened a form. If the aggregate has
+     *   changed since, this throws [ConcurrencyException] whatever the number of [attempts].
+     * @param commandId identifies the request. When it is sent again, for example after a timeout, nothing is stored
+     *   and the current state is returned.
      */
     fun handle(
         id: UUID,
         command: C,
         metadata: Map<String, String> = emptyMap(),
         attempts: Int = 1,
+        expected: Revision? = null,
+        commandId: String? = null,
     ): Loaded<S> {
         require(attempts > 0) { "attempts must be positive" }
-        repeat(attempts - 1) {
+        val allMetadata = if (commandId == null) metadata else metadata + (EventMetadata.COMMAND_ID to commandId)
+        fun alreadyHandled() = commandId != null && store.hasCommand(streamId(id), commandId)
+
+        var attempt = 1
+        while (true) {
+            if (alreadyHandled()) return load(id)
             try {
-                return handleOnce(id, command, metadata)
-            } catch (_: ConcurrencyException) {
-                // Decide again on the state the other writer produced.
+                return handleOnce(id, command, allMetadata, expected)
+            } catch (e: ConcurrencyException) {
+                // Otherwise decide again on the state the other writer produced.
+                if (!alreadyHandled() && (expected != null || attempt++ == attempts)) throw e
+            } catch (e: CommandRejectedException) {
+                // Perhaps because the same command has just been stored, and it cannot be executed twice.
+                if (!alreadyHandled()) throw e
             }
         }
-        return handleOnce(id, command, metadata)
     }
 
-    private fun handleOnce(id: UUID, command: C, metadata: Map<String, String>): Loaded<S> {
+    private fun handleOnce(id: UUID, command: C, metadata: Map<String, String>, expected: Revision?): Loaded<S> {
         val current = load(id)
+        if (expected != null && expected != current.revision) throw ConcurrencyException(streamId(id), expected)
         val events = aggregate.decide(command, current.state)
         if (events.isEmpty()) return current
 

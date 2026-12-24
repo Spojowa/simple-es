@@ -3,6 +3,7 @@ package io.simplees.core.migration
 import io.simplees.core.NewEvent
 import io.simplees.core.RecordedEvent
 import io.simplees.core.StreamId
+import io.simplees.core.newEventId
 import io.simplees.core.projection.Projection
 import io.simplees.core.projection.ProjectionId
 import io.simplees.core.projection.ProjectionOptions
@@ -49,8 +50,10 @@ class StoreMigration(
             val copied = target.read(stream, afterVersion = revision.version - 1).events
                 .lastOrNull()?.metadata?.get(SOURCE_VERSION)?.toLong() ?: 0
             val copies = events.filter { it.version > copied }.flatMap { original ->
-                transform(original).map {
-                    it.copy(metadata = it.metadata + (SOURCE_VERSION to original.version.toString()))
+                transform(original).mapIndexed { index, it ->
+                    // Only one of several events can keep the identity of the original.
+                    val id = if (index > 0 && it.id == original.id) newEventId() else it.id
+                    it.copy(id = id, metadata = it.metadata + (SOURCE_VERSION to original.version.toString()))
                 }
             }
             if (copies.isNotEmpty()) target.append(stream, revision, copies)

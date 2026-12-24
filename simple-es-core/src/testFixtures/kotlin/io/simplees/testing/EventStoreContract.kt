@@ -169,6 +169,44 @@ abstract class EventStoreContract {
     }
 
     @Test
+    fun `a repeated command is handled once`() {
+        accounts.handle(id, OpenAccount("Ada"))
+        val first = accounts.handle(id, Deposit(10), commandId = "request-1")
+        accounts.handle(id, Deposit(5))
+
+        val repeated = accounts.handle(id, Deposit(10), commandId = "request-1")
+
+        assertThat(first.state.balance).isEqualTo(10)
+        assertThat(repeated.state.balance).isEqualTo(15)
+        assertThat(accounts.handle(id, Deposit(10), commandId = "request-2").state.balance).isEqualTo(25)
+        assertThat(accounts.handle(UUID.randomUUID(), OpenAccount("Grace"), commandId = "request-1").version).isEqualTo(1)
+    }
+
+    @Test
+    fun `a command can insist on the revision its sender has seen`() {
+        accounts.handle(id, OpenAccount("Ada"))
+        val seen = accounts.handle(id, Deposit(10)).revision
+        accounts.handle(id, Deposit(5))
+
+        assertThatThrownBy { accounts.handle(id, Withdraw(10), attempts = 5, expected = seen) }
+            .isInstanceOf(ConcurrencyException::class.java)
+        accounts.handle(id, Withdraw(10), expected = accounts.load(id).revision)
+        assertThat(accounts.load(id).state.balance).isEqualTo(5)
+    }
+
+    @Test
+    fun `events have an id that survives copying`() {
+        accounts.handle(id, OpenAccount("Ada"))
+        accounts.handle(id, Deposit(10))
+        val before = store.read(stream).events.map { it.id }
+
+        store.replaceStream(stream) { events -> events.map { it.toNewEvent() } }
+
+        assertThat(before).doesNotHaveDuplicates()
+        assertThat(store.read(stream).events.map { it.id }).isEqualTo(before)
+    }
+
+    @Test
     fun `an unreadable snapshot is ignored`() {
         val withSnapshots = AggregateRepository(Account, store, Snapshotting.every(2))
         withSnapshots.handle(id, OpenAccount("Ada"))

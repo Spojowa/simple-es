@@ -105,6 +105,20 @@ class PostgresInterleavingTest {
     }
 
     @Test
+    fun `a command that is sent twice is handled once`() {
+        race(
+            schema,
+            prepare = { openAccount(balance = 100) },
+            a = { store, id -> accounts(store).handle(id, Withdraw(70), commandId = "request") },
+            b = { store, id -> accounts(store).handle(id, Withdraw(70), commandId = "request") },
+        ) {
+            assertThat(it.a.getOrThrow().state.balance).isEqualTo(30)
+            assertThat(it.b.getOrThrow().state.balance).isEqualTo(30)
+            assertThat(load(it.subject).version).isEqualTo(3)
+        }
+    }
+
+    @Test
     fun `an aggregate is created only once`() {
         race(
             schema,

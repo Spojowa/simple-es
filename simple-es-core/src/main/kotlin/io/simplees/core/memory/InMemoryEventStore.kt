@@ -1,6 +1,7 @@
 package io.simplees.core.memory
 
 import io.simplees.core.ConcurrencyException
+import io.simplees.core.EventMetadata
 import io.simplees.core.EventTypes
 import io.simplees.core.Instrumentation
 import io.simplees.core.NewEvent
@@ -143,6 +144,19 @@ class InMemoryEventStore(
             put(current.copy(snapshot = snapshot))
         }
     }
+
+    override fun hasCommand(stream: StreamId, commandId: String) = transaction {
+        stream(stream)?.events.orEmpty().any { it.metadata[EventMetadata.COMMAND_ID] == commandId }
+    }
+
+    override fun copiesOf(stream: StreamId): List<StreamId> = transaction {
+        data.streams.values.filter { copy ->
+            copy.events.any { it.metadata[EventMetadata.SOURCE_STREAM] == stream.toString() }
+        }.map { it.id }
+    }
+
+    /** This store does not keep replaced events in the first place. */
+    override fun purgeArchive(stream: StreamId) = 0
 
     override fun state(): StoreState = transaction { data.storeState }
 
@@ -430,11 +444,12 @@ class InMemoryEventStore(
             recordedAt = new.recordedAt ?: clock.instant(),
             metadata = new.metadata,
             event = eventTypes.serialize(new.event),
+            id = new.id,
         )
     }
 
     private fun StoredEvent.toRecorded(stream: StreamId) =
-        RecordedEvent(stream, version, position, recordedAt, metadata, eventTypes.deserialize(event))
+        RecordedEvent(stream, version, position, recordedAt, metadata, eventTypes.deserialize(event), id)
 
     private data class Data(
         val streams: Map<UUID, StreamData> = emptyMap(),
@@ -460,6 +475,7 @@ class InMemoryEventStore(
         val recordedAt: Instant,
         val metadata: Map<String, String>,
         val event: SerializedEvent,
+        val id: UUID,
     )
 
     private data class ProjectionData(

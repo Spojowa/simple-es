@@ -1,6 +1,7 @@
 package io.simplees.postgres
 
 import io.simplees.core.ConcurrencyException
+import io.simplees.core.EventMetadata
 import io.simplees.core.EventTypes
 import io.simplees.core.Instrumentation
 import io.simplees.core.NewEvent
@@ -122,8 +123,9 @@ class PostgresEventStore(
         db.statement(
             """
             INSERT INTO {event_archive} (stream_id, generation, version, position, event_type, schema_version,
-                                         recorded_at, metadata, payload)
-            SELECT stream_id, :generation, version, position, event_type, schema_version, recorded_at, metadata, payload
+                                         recorded_at, metadata, payload, event_id)
+            SELECT stream_id, :generation, version, position, event_type, schema_version,
+                   recorded_at, metadata, payload, event_id
               FROM {event}
              WHERE stream_id = :id
             """,
@@ -192,6 +194,23 @@ class PostgresEventStore(
             .param("schemaVersion", snapshot.schemaVersion).param("payload", snapshot.payload).update()
     }
 
+    override fun hasCommand(stream: StreamId, commandId: String): Boolean =
+        db.statement(
+            "SELECT EXISTS (SELECT 1 FROM {event} WHERE stream_id = :id AND metadata ->> '${EventMetadata.COMMAND_ID}' = :command)",
+        ).param("id", stream.id).param("command", commandId).query(Boolean::class.java).single()
+
+    override fun copiesOf(stream: StreamId): List<StreamId> = db.statement(
+        """
+        SELECT aggregate_type, stream_id FROM {stream}
+         WHERE stream_id IN (SELECT stream_id FROM {event} WHERE metadata ->> '${EventMetadata.SOURCE_STREAM}' = :source)
+         ORDER BY stream_id
+        """,
+    ).param("source", stream.toString())
+        .query { rs, _ -> StreamId(rs.getString("aggregate_type"), rs.uuid("stream_id")) }.list()
+
+    override fun purgeArchive(stream: StreamId): Int =
+        db.statement("DELETE FROM {event_archive} WHERE stream_id = :id").param("id", stream.id).update()
+
     override fun state(): StoreState =
         StoreState.valueOf(db.statement("SELECT state FROM {store_state}").query(String::class.java).single())
 
@@ -258,20 +277,21 @@ class PostgresEventStore(
         val now = clock.instant()
         val stored = events.mapIndexed { index, new ->
             val time = (new.recordedAt ?: now).truncatedTo(ChronoUnit.MICROS)
-            RecordedEvent(stream, afterVersion + index + 1, positions[index], time, new.metadata, new.event)
+            RecordedEvent(stream, afterVersion + index + 1, positions[index], time, new.metadata, new.event, new.id)
         }
         val rows = stored.map {
             val event = eventTypes.serialize(it.event)
             arrayOf<Any>(
                 stream.id, it.version, it.position, event.type, event.schemaVersion,
-                it.recordedAt.atOffset(ZoneOffset.UTC), metadataMapper.writeValueAsString(it.metadata), event.payload,
+                it.recordedAt.atOffset(ZoneOffset.UTC), metadataMapper.writeValueAsString(it.metadata), event.payload, it.id,
             )
         }
         db.template.batchUpdate(
             db.sql(
                 """
-                INSERT INTO {event} (stream_id, version, position, event_type, schema_version, recorded_at, metadata, payload)
-                VALUES (?, ?, ?, ?, ?, ?, ?::jsonb, ?::jsonb)
+                INSERT INTO {event} (stream_id, version, position, event_type, schema_version, recorded_at,
+                                     metadata, payload, event_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?::jsonb, ?::jsonb, ?)
                 """,
             ),
             rows,
@@ -302,6 +322,7 @@ internal fun ResultSet.toRecordedEvent(
     event = eventTypes.deserialize(
         SerializedEvent(getString("event_type"), getInt("schema_version"), getString("payload")),
     ),
+    id = uuid("event_id"),
 )
 
 internal fun ResultSet.uuid(column: String): UUID = getObject(column, UUID::class.java)
