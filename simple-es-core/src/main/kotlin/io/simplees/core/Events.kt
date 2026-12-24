@@ -5,6 +5,14 @@ import java.util.UUID
 
 data class StreamId(val aggregateType: String, val id: UUID) {
     override fun toString() = "$aggregateType/$id"
+
+    companion object {
+        /** Reads what [toString] returns. */
+        fun parse(text: String): StreamId {
+            require('/' in text) { "'$text' is not of the form type/id" }
+            return StreamId(text.substringBeforeLast('/'), UUID.fromString(text.substringAfterLast('/')))
+        }
+    }
 }
 
 /**

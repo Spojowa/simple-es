@@ -87,6 +87,23 @@ class BankApplicationTest(@param:Autowired private val accounts: Accounts) {
     }
 
     @Test
+    fun `projections can be watched and replayed over HTTP`() {
+        open("Ada", cents = 5)
+        val overview = get<List<Map<String, Any?>>>("/actuator/simplees").map { it["id"] as String }
+            .single { "process" !in it }
+
+        val replay = post<Void>("/actuator/simplees/$overview", mapOf("action" to "replay"))
+
+        assertThat(replay.statusCode.is2xxSuccessful).isTrue()
+        await("everything is handled again") {
+            get<List<Map<String, Any?>>>("/actuator/simplees").all { it["pendingTasks"] == 0 && it["backfilled"] == true }
+        }
+        assertThat(get<List<Any>>("/actuator/simplees/$overview")).describedAs("failures").isEmpty()
+        assertThat(get<Map<String, Any>>("/actuator/health").toString()).contains("simpleEs")
+        assertThat(get<Map<String, Any>>("/actuator/metrics/simple.es.events.appended")).containsKey("measurements")
+    }
+
+    @Test
     fun `answers with a problem when a rule is broken`() {
         val ada = open("Ada")
 

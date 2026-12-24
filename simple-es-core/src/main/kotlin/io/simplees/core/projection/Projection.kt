@@ -13,6 +13,15 @@ data class ProjectionId(val name: String, val version: Int = 1) {
     }
 
     override fun toString() = "$name@v$version"
+
+    companion object {
+        /** Reads what [toString] returns. */
+        fun parse(text: String): ProjectionId {
+            val version = text.substringAfterLast("@v", "").toIntOrNull()
+            requireNotNull(version) { "'$text' is not of the form name@v1" }
+            return ProjectionId(text.substringBeforeLast("@v"), version)
+        }
+    }
 }
 
 /** How a new version of a projection takes over from the previous one. */

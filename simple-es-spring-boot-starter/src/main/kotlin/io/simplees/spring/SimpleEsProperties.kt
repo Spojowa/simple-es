@@ -15,7 +15,11 @@ data class SimpleEsProperties(
     @DefaultValue("es_") val tablePrefix: String,
     @DefaultValue("true") val migrate: Boolean,
     @DefaultValue val projections: Projections,
+    @DefaultValue val metrics: Metrics,
 ) {
+    /** @property interval how often the state of the projections is read from the database */
+    data class Metrics(@DefaultValue("15s") val interval: Duration)
+
     /**
      * @property enabled process projections in this application instance
      * @property pollInterval how often to look for work that no commit in this instance has announced

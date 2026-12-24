@@ -1,7 +1,11 @@
 package io.simplees.spring
 
+import io.micrometer.core.instrument.MeterRegistry
 import io.simplees.core.AggregateRepository
+import io.simplees.core.RecordedEvent
 import io.simplees.core.memory.InMemoryEventStore
+import io.simplees.core.projection.AggregateProjection
+import io.simplees.core.projection.ProjectionOptions
 import io.simplees.core.projection.ProjectionRunner
 import io.simplees.core.projection.ProjectionStore
 import io.simplees.core.store.EventStore
@@ -31,10 +35,16 @@ import org.assertj.core.api.Assertions.assertThat
 import org.assertj.core.api.Assertions.assertThatThrownBy
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.getBean
+import org.springframework.boot.actuate.autoconfigure.endpoint.EndpointAutoConfiguration
 import org.springframework.boot.autoconfigure.AutoConfigurations
+import org.springframework.boot.health.contributor.HealthIndicator
+import org.springframework.boot.health.contributor.Status
 import org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration
 import org.springframework.boot.jdbc.autoconfigure.DataSourceTransactionManagerAutoConfiguration
 import org.springframework.boot.jdbc.autoconfigure.JdbcTemplateAutoConfiguration
+import org.springframework.boot.micrometer.metrics.autoconfigure.CompositeMeterRegistryAutoConfiguration
+import org.springframework.boot.micrometer.metrics.autoconfigure.MetricsAutoConfiguration
+import org.springframework.boot.micrometer.metrics.autoconfigure.export.simple.SimpleMetricsExportAutoConfiguration
 import org.springframework.boot.test.context.runner.ApplicationContextRunner
 import org.springframework.boot.transaction.autoconfigure.TransactionAutoConfiguration
 import org.springframework.context.annotation.Bean
@@ -139,6 +149,51 @@ class SimpleEsAutoConfigurationTest {
             .run { app ->
                 assertThat(app).hasNotFailed().hasSingleBean(ProjectionRunner::class.java)
                 assertThat(app.getBean<ProjectionStore>().statuses()).isEmpty()
+            }
+    }
+
+    @Test
+    fun `with Actuator there are metrics, health details and an endpoint`() {
+        class FlakyProjection : AggregateProjection<AccountEvent>(Account, "flaky", options = ProjectionOptions(maxAttempts = 1)) {
+            override fun project(id: UUID, events: List<RecordedEvent<AccountEvent>>) = error("injected failure")
+            override fun reset(id: UUID) = Unit
+        }
+        context.withUserConfiguration(BankApplication::class.java)
+            .withConfiguration(
+                AutoConfigurations.of(
+                    MetricsAutoConfiguration::class.java,
+                    SimpleMetricsExportAutoConfiguration::class.java,
+                    CompositeMeterRegistryAutoConfiguration::class.java,
+                    EndpointAutoConfiguration::class.java,
+                    SimpleEsActuatorAutoConfiguration::class.java,
+                ),
+            )
+            .withBean(FlakyProjection::class.java, { FlakyProjection() })
+            .withPropertyValues(
+                "simple-es.table-prefix=${TestDatabase.uniquePrefix()}", "simple-es.metrics.interval=50ms",
+                "management.endpoints.web.exposure.include=simplees",
+            )
+            .run { app ->
+                assertThat(app).hasNotFailed()
+                val registry = app.getBean<MeterRegistry>()
+                app.getBean<Bank>().openTwo(UUID.randomUUID(), UUID.randomUUID(), fail = false)
+
+                assertThat(registry.get("simple.es.events.appended").tag("aggregate", "account").counter().count()).isEqualTo(2.0)
+                await("failures are measured") {
+                    registry.find("simple.es.projection.failed").tag("projection", "flaky").gauge()?.value() == 2.0
+                }
+                assertThat(registry.get("simple.es.projection.oldest.pending.age").tag("projection", "flaky").gauge().value()).isZero()
+                val health = app.getBean<HealthIndicator>("simpleEsHealthIndicator").health()!!
+                assertThat(health.status).isEqualTo(Status.UP)
+                assertThat(health.details["failedStreams"]).isEqualTo(mapOf("flaky@v1" to 2L))
+
+                val endpoint = app.getBean<ProjectionsEndpoint>()
+                val failure = endpoint.failures("flaky@v1").first()
+                assertThat(failure.error).contains("injected failure")
+                endpoint.act("flaky@v1", ProjectionAction.SKIP, failure.stream, 1)
+                assertThat(endpoint.failures("flaky@v1")).hasSize(1)
+                endpoint.act("flaky@v1", ProjectionAction.PAUSE, null, null)
+                assertThat(endpoint.projections().single { it.id == "flaky@v1" }.paused).isTrue()
             }
     }
 

@@ -1,11 +1,13 @@
 package io.simplees.postgres
 
 import io.simplees.core.EventTypes
+import io.simplees.core.Instrumentation
 import io.simplees.core.RecordedEvent
 import io.simplees.core.StreamId
 import io.simplees.core.UnknownEventException
 import io.simplees.core.defaultJsonMapper
 import io.simplees.core.projection.Projection
+import io.simplees.core.projection.ProjectionFailure
 import io.simplees.core.projection.ProjectionId
 import io.simplees.core.projection.ProjectionState
 import io.simplees.core.projection.ProjectionStatus
@@ -31,6 +33,7 @@ class PostgresProjectionStore(
     private val eventTypes: EventTypes,
     schema: PostgresSchema = PostgresSchema(),
     transactionManager: PlatformTransactionManager? = null,
+    private val instrumentation: Instrumentation = Instrumentation.NONE,
 ) : ProjectionStore {
     private val log = LoggerFactory.getLogger(javaClass)
     private val db = Database(dataSource, transactionManager, schema)
@@ -122,6 +125,7 @@ class PostgresProjectionStore(
     }
 
     private fun process(projection: Projection, registered: Registered, claim: Claim) {
+        val started = System.nanoTime()
         // Deleted before reading events: every task removed here has its events visible to the read below.
         db.statement("DELETE FROM {projection_queue} WHERE task_id IN (:tasks)").param("tasks", claim.taskIds).update()
 
@@ -142,6 +146,7 @@ class PostgresProjectionStore(
         ).param("projection", claim.projectionKey).param("stream", claim.streamId)
             .param("version", done).param("generation", batch.generation).update()
         if (batch.events.size == projection.options.batchSize) enqueueRest(claim)
+        instrumentation.projected(projection.id, batch.events.size, Duration.ofNanos(System.nanoTime() - started))
     }
 
     private fun readBatch(registered: Registered, claim: Claim, limit: Int): Batch {
@@ -191,6 +196,7 @@ class PostgresProjectionStore(
 
     private fun recordFailure(projection: Projection, claim: Claim, cause: Throwable) = db.transaction {
         lockStream(claim.projectionKey, claim.streamId)
+        instrumentation.projectionFailed(projection.id, streamIdOf(claim.streamId)!!, cause)
         val attempts = db.statement(
             """
             INSERT INTO {projection_progress} AS p
@@ -361,12 +367,113 @@ class PostgresProjectionStore(
         ).param("key", require(id).key).update()
     }
 
+    override fun failures(id: ProjectionId, after: UUID?, limit: Int): List<ProjectionFailure> {
+        val condition = if (after == null) "" else "AND g.stream_id > :after"
+        return db.statement(
+            """
+            SELECT s.aggregate_type, g.*,
+                   NOT EXISTS (SELECT 1 FROM {projection_queue} q
+                                WHERE q.projection_id = g.projection_id AND q.stream_id = g.stream_id) AS parked
+              FROM {projection_progress} g
+              JOIN {stream} s ON s.stream_id = g.stream_id
+             WHERE g.projection_id = :key AND g.failures > 0 $condition
+             ORDER BY g.stream_id
+             LIMIT :limit
+            """,
+        ).param("key", require(id).key).param("after", after).param("limit", limit).query { rs, _ ->
+            ProjectionFailure(
+                stream = StreamId(rs.getString("aggregate_type"), rs.uuid("stream_id")),
+                handledVersion = rs.getLong("version"),
+                failures = rs.getInt("failures"),
+                failedAt = rs.getObject("failed_at", OffsetDateTime::class.java).toInstant(),
+                error = rs.getString("last_error"),
+                parked = rs.getBoolean("parked"),
+            )
+        }.list()
+    }
+
+    override fun retry(id: ProjectionId, stream: StreamId) = change(id, stream) { projection ->
+        requireFailed(projection, stream)
+        enqueue(projection, stream)
+    }
+
+    override fun skip(id: ProjectionId, stream: StreamId, toVersion: Long) = change(id, stream) { projection ->
+        requireFailed(projection, stream)
+        val skipped = db.statement(
+            """
+            UPDATE {projection_progress} g
+               SET version = :to, generation = s.generation, failures = 0, failed_at = NULL, last_error = NULL
+              FROM {stream} s
+             WHERE g.projection_id = :key AND g.stream_id = :stream AND s.stream_id = g.stream_id
+               AND g.version < :to AND s.version >= :to
+            """,
+        ).param("to", toVersion).param("key", projection.key).param("stream", stream.id).update()
+        require(skipped == 1) { "$stream has no unhandled event $toVersion" }
+        enqueue(projection, stream)
+    }
+
+    override fun replay(id: ProjectionId, stream: StreamId) = change(id, stream) { projection ->
+        requireReplayable(projection)
+        require(streamIdOf(stream.id) == stream) { "Stream $stream does not exist" }
+        db.statement("$RESTART AND stream_id = :stream").param("key", projection.key).param("stream", stream.id).update()
+        enqueue(projection, stream)
+    }
+
+    override fun replayAll(id: ProjectionId): Unit = db.transaction {
+        val projection = require(id)
+        requireReplayable(projection)
+        // Waits for running handlers, which would otherwise record progress afterwards.
+        db.lock("projection:${projection.key}")
+        db.statement(RESTART).param("key", projection.key).update()
+        db.statement("UPDATE {projection} SET backfill_cursor = NULL, backfilled_at = NULL WHERE projection_id = :key")
+            .param("key", projection.key).update()
+    }
+
+    /** Runs [block] while no worker is busy with [stream]. */
+    private fun change(id: ProjectionId, stream: StreamId, block: (Registered) -> Unit): Unit = db.transaction {
+        val projection = require(id)
+        db.lockShared("projection:${projection.key}")
+        lockStream(projection.key, stream.id)
+        block(projection)
+    }
+
+    private fun requireFailed(projection: Registered, stream: StreamId) {
+        val failed = db.statement(
+            """
+            SELECT count(*) FROM {projection_progress}
+             WHERE projection_id = :key AND stream_id = :stream AND failures > 0
+            """,
+        ).param("key", projection.key).param("stream", stream.id).query(Int::class.java).single()
+        require(failed == 1) { "Projection ${projection.id} has not failed on $stream" }
+    }
+
+    private fun requireReplayable(projection: Registered) {
+        check(projection.rollout == Rollout.REBUILD) {
+            "Projection ${projection.id} has side effects, which a replay would repeat"
+        }
+        check(projection.state != ProjectionState.RETIRED) { "Projection ${projection.id} is retired" }
+    }
+
+    private fun enqueue(projection: Registered, stream: StreamId) {
+        db.statement(
+            """
+            INSERT INTO {projection_queue} (projection_id, stream_id, priority)
+            VALUES (:key, :stream, ${Database.PRIORITY_LIVE})
+            """,
+        ).param("key", projection.key).param("stream", stream.id).update()
+    }
+
+    private fun streamIdOf(id: UUID): StreamId? =
+        db.statement("SELECT aggregate_type FROM {stream} WHERE stream_id = :id").param("id", id)
+            .query(String::class.java).optional().map { StreamId(it, id) }.orElse(null)
+
     override fun statuses(): List<ProjectionStatus> = db.statement(
         """
         SELECT p.*,
                (SELECT count(*) FROM {projection_queue} q WHERE q.projection_id = p.projection_id) AS pending,
                (SELECT count(*) FROM {projection_progress} g
-                 WHERE g.projection_id = p.projection_id AND g.failures > 0) AS failed
+                 WHERE g.projection_id = p.projection_id AND g.failures > 0) AS failed,
+               (SELECT min(enqueued_at) FROM {projection_queue} q WHERE q.projection_id = p.projection_id) AS oldest
           FROM {projection} p
          ORDER BY p.name, p.version
         """,
@@ -380,6 +487,7 @@ class PostgresProjectionStore(
             backfilled = rs.getObject("backfilled_at") != null,
             pendingTasks = rs.getLong("pending"),
             failedStreams = rs.getLong("failed"),
+            oldestPendingAt = rs.getObject("oldest", OffsetDateTime::class.java)?.toInstant(),
             startPosition = projection.startPosition,
             endPosition = projection.endPosition,
         )
@@ -454,5 +562,9 @@ class PostgresProjectionStore(
 
     private companion object {
         const val MAX_ERROR_LENGTH = 2000
+
+        /** A generation that no stream has makes the next run reset the stream first. */
+        const val RESTART = "UPDATE {projection_progress} SET version = 0, generation = -1, failures = 0, " +
+            "failed_at = NULL, last_error = NULL WHERE projection_id = :key"
     }
 }

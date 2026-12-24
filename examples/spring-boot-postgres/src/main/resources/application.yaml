@@ -7,3 +7,7 @@ simple-es:
   schema: events
   projections:
     poll-interval: 2s
+
+management:
+  endpoints.web.exposure.include: health, metrics, simplees # Protect these in a real application.
+  endpoint.health.show-details: always

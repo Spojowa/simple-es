@@ -2,6 +2,7 @@ package io.simplees.postgres
 
 import io.simplees.core.ConcurrencyException
 import io.simplees.core.EventTypes
+import io.simplees.core.Instrumentation
 import io.simplees.core.NewEvent
 import io.simplees.core.RecordedEvent
 import io.simplees.core.Revision
@@ -20,6 +21,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import tools.jackson.module.kotlin.readValue
 import java.sql.ResultSet
 import java.time.Clock
+import java.time.Duration
 import java.time.OffsetDateTime
 import java.time.ZoneOffset
 import java.time.temporal.ChronoUnit
@@ -38,6 +40,7 @@ class PostgresEventStore(
     schema: PostgresSchema = PostgresSchema(),
     transactionManager: PlatformTransactionManager? = null,
     private val clock: Clock = Clock.systemUTC(),
+    private val instrumentation: Instrumentation = Instrumentation.NONE,
 ) : SealableEventStore {
     private val db = Database(dataSource, transactionManager, schema)
     private val listeners = CopyOnWriteArrayList<CommitListener>()
@@ -54,16 +57,23 @@ class PostgresEventStore(
         expected: Revision?,
         events: List<NewEvent<Any>>,
     ): List<RecordedEvent<Any>> = transaction {
+        val started = System.nanoTime()
         beginWrite()
         if (events.isEmpty()) {
-            if (expected != null && revision(stream) != expected) throw ConcurrencyException(stream, expected)
+            if (expected != null && revision(stream) != expected) throw conflict(stream, expected)
             return@transaction emptyList()
         }
         if (expected == null || expected.version == 0L) createStream(stream)
-        val revision = advance(stream, expected, events.size) ?: throw ConcurrencyException(stream, expected)
+        val revision = advance(stream, expected, events.size) ?: throw conflict(stream, expected)
         val stored = insert(stream, events, afterVersion = revision.version - events.size)
         published(stream)
+        instrumentation.appended(stream, stored.size, Duration.ofNanos(System.nanoTime() - started))
         stored
+    }
+
+    private fun conflict(stream: StreamId, expected: Revision?): ConcurrencyException {
+        instrumentation.conflicted(stream)
+        return ConcurrencyException(stream, expected)
     }
 
     override fun read(stream: StreamId, afterVersion: Long, toVersion: Long): StreamSlice {

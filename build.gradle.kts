@@ -25,6 +25,8 @@ configure(subprojects.filter { it.name.startsWith("simple-es-") }) {
             languageVersion.set(KotlinVersion.KOTLIN_2_4)
             apiVersion.set(KotlinVersion.KOTLIN_2_4)
             allWarningsAsErrors.set(true)
+            // Spring reads the parameter names of endpoints.
+            javaParameters.set(true)
         }
     }
     extensions.configure<JavaPluginExtension> {
