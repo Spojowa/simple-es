@@ -5,6 +5,7 @@ import io.simplees.core.RecordedEvent
 import io.simplees.core.Revision
 import io.simplees.core.StreamId
 import io.simplees.core.StreamSlice
+import java.util.UUID
 
 /** Called after a transaction that added events to [StreamId] has committed. */
 fun interface CommitListener {
@@ -26,6 +27,12 @@ interface EventStore {
 
     /** Reads events with versions in `(afterVersion, toVersion]`. An unknown stream is empty at [Revision.NONE]. */
     fun read(stream: StreamId, afterVersion: Long = 0, toVersion: Long = Long.MAX_VALUE): StreamSlice
+
+    /**
+     * Lists streams of [aggregateType] in a stable order, for example to migrate all of them. Pass the last id of one
+     * page as [after] to get the next.
+     */
+    fun streams(aggregateType: String, after: UUID? = null, limit: Int = 1000): List<StreamId>
 
     /**
      * Replaces the whole history of a stream with the result of [transform]. The original events are archived.

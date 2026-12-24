@@ -1,0 +1,37 @@
+# Examples
+
+Small applications that use simple-es. Each has its own README, a `main` to run, and tests.
+
+| Example | Shows | Needs Docker |
+|---|---|---|
+| [in-memory](in-memory) | Aggregates, a process manager, a read model, and how to test them | no |
+| [spring-boot-postgres](spring-boot-postgres) | A REST application on PostgreSQL: transfers, read model in SQL, history | yes |
+| [projection-rollout](projection-rollout) | New projection versions, going back, failures, side effects that must not repeat | yes |
+| [event-versioning](event-versioning) | Changing event formats: upcasting, renaming, replacing whole streams | yes |
+| [store-migration](store-migration) | Moving to a new event store while the application is in use | yes |
+
+Start with `in-memory`; the others build on the same ideas.
+
+## Running
+
+You need a JDK 21, and Docker for all but the first. Run everything from this directory:
+
+```bash
+cd examples
+```
+
+```bash
+../gradlew :in-memory:run
+```
+
+```bash
+../gradlew test
+```
+
+The console examples start a throwaway PostgreSQL by themselves and remove it when they finish.
+
+## Which library version is used
+
+`includeBuild("..")` in [settings.gradle.kts](settings.gradle.kts) builds the library from the sources in this
+repository, so a change to the library is picked up by the next run and nothing has to be published. In your own project,
+depend on `io.simplees:simple-es-spring-boot-starter`, or on `simple-es-core` alone, with a version.

@@ -87,6 +87,14 @@ class PostgresEventStore(
         return StreamSlice(revision, events)
     }
 
+    override fun streams(aggregateType: String, after: UUID?, limit: Int): List<StreamId> {
+        val condition = if (after == null) "" else "AND stream_id > :after"
+        return db.statement(
+            "SELECT stream_id FROM {stream} WHERE aggregate_type = :type $condition ORDER BY stream_id LIMIT :limit",
+        ).param("type", aggregateType).param("after", after).param("limit", limit)
+            .query { rs, _ -> StreamId(aggregateType, rs.uuid("stream_id")) }.list()
+    }
+
     override fun replaceStream(
         stream: StreamId,
         transform: (List<RecordedEvent<Any>>) -> List<NewEvent<Any>>,

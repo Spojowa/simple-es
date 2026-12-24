@@ -10,6 +10,8 @@ Event sourcing for Kotlin and Spring, stored in PostgreSQL.
 
 Needs Java 17 or later. Tested with PostgreSQL 15.
 
+[examples](examples) holds small applications to run, including projection rollouts and event migrations.
+
 ## Getting started
 
 An aggregate is two pure functions: `decide` turns a command into events, `evolve` applies an event to the state.
@@ -137,7 +139,7 @@ From the smallest change to the largest:
    Old instances cannot read events of a newer version, so deploy the reading side first if both run at once.
 
 2. **Replace a stream.** `EventStore.replaceStream` rewrites the history of one aggregate, for example to merge or split
-   events. The originals move to an archive table, and read models replay the aggregate.
+   events; `EventStore.streams` lists the aggregates to go through. The originals move to an archive table, and read models replay the aggregate.
 
 3. **Move to a new store.** `StoreMigration` copies everything through a transformation into a second store, which can be
    other tables or another database, and keeps following the old one. When the new read models are ready, `cutOver`
