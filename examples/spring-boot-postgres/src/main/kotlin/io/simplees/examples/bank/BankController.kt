@@ -41,10 +41,12 @@ class BankController(
     fun open(@RequestBody request: OpenAccountRequest) =
         accounts.handle(UUID.randomUUID(), OpenAccount(request.owner)).toView()
 
+    /** Welcome whatever the balance is, so when someone else changes the account first, it is decided again. */
     @PostMapping("/accounts/{id}/deposits")
     fun deposit(@PathVariable id: UUID, @RequestBody request: AmountRequest) =
-        accounts.handle(id, Deposit(request.cents)).toView()
+        accounts.handle(id, Deposit(request.cents), attempts = 3).toView()
 
+    /** Not repeated: the customer decided on a balance that has changed, and is asked again with status 409. */
     @PostMapping("/accounts/{id}/withdrawals")
     fun withdraw(@PathVariable id: UUID, @RequestBody request: AmountRequest) =
         accounts.handle(id, Withdraw(request.cents)).toView()

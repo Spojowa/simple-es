@@ -6,9 +6,11 @@ Event sourcing for Kotlin and Spring, stored in PostgreSQL.
 |---|---|
 | `simple-es-core` | Aggregates, process managers, projections, event versioning, and an in-memory store for tests. No Spring. |
 | `simple-es-postgres` | The PostgreSQL store, built on Spring JDBC, with its schema managed by Liquibase. |
-| `simple-es-spring-boot-starter` | Auto-configuration for Spring Boot 4. |
+| `simple-es-spring-boot-starter` | Auto-configuration for Spring Boot 4, with metrics and an Actuator endpoint. |
+| `simple-es-admin` | Optional web interface for administrators. |
+| `simple-es-test` | Helpers for testing aggregates and event schemas. |
 
-Needs Java 17 or later. Tested with PostgreSQL 15.
+Needs Java 17 or later. Tested with PostgreSQL 15, 18 and 19.
 
 [examples](examples) holds small applications to run, including projection rollouts and event migrations.
 
@@ -67,103 +69,22 @@ accounts.handle(id, OpenAccount("Ada"))
 val balance = accounts.load(id).state.balance
 ```
 
-Commands join a surrounding `@Transactional`. If another writer changed the aggregate first, the command is decided
-again on fresh state, three times by default.
+Commands join a surrounding `@Transactional`. If another writer changed the aggregate first, `handle` throws
+`ConcurrencyException` and stores nothing; pass `attempts = 3` to decide again on the new state instead.
 
-| Property | Default | |
-|---|---|---|
-| `simple-es.schema` | connection default | Database schema |
-| `simple-es.table-prefix` | `es_` | Start of every table name |
-| `simple-es.migrate` | `true` | Create and update the tables at startup |
-| `simple-es.projections.enabled` | `true` | Process projections in this instance |
-| `simple-es.projections.poll-interval` | `5s` | How often to look for missed work and retries |
-| `simple-es.projections.max-concurrency` | `4` | Streams processed at once, each using one connection |
+## Guide
 
-Without Spring Boot, call `PostgresSchema(schema, prefix).migrate(dataSource)` and create `PostgresEventStore` and
-`PostgresProjectionStore` yourself. To run the migration from your own change log, include
-`db/changelog/simple-es/changelog.sql` and set the parameters described at its top.
+| | |
+|---|---|
+| [Aggregates and commands](docs/aggregates.md) | Writing aggregates, concurrency, repeated requests, snapshots |
+| [Projections and processes](docs/projections.md) | Read models, side effects, process managers |
+| [Changing events](docs/changing-events.md) | Schema versions, retired events, rewriting history, moving to a new store |
+| [Testing](docs/testing.md) | Aggregates, projections and event schemas |
+| [Configuration](docs/configuration.md) | Properties, use without Spring Boot, metrics, the Actuator endpoint |
+| [Administration interface](docs/administration.md) | An optional web page for events, projections and migrations |
+| [Runbooks](docs/runbooks.md) | Failed projections, deployments, erasing personal data, database upgrades |
 
-## Projections
-
-A projection tracks its progress for every aggregate separately. It runs in a coroutine as soon as a commit adds
-events. The poll finds whatever that missed: a crash, a retry that is due, or events written by another instance.
-
-```kotlin
-class Balances(private val jdbc: JdbcTemplate) : AggregateProjection<AccountEvent>(Account, "balances", version = 1) {
-    override fun project(id: UUID, events: List<RecordedEvent<AccountEvent>>) { /* update the table */ }
-    override fun reset(id: UUID) { /* delete the rows of this account */ }
-}
-```
-
-- Events of one aggregate arrive in order and never concurrently. Different aggregates are independent, so there is no
-  order between them.
-- `project` runs in the transaction that records progress. Changes to the same database therefore happen exactly once;
-  anything else, such as a remote call, at least once.
-- A failing aggregate is retried with increasing delays and then parked. The others carry on. Parked aggregates are
-  tried again on their next event or by `ProjectionStore.retryFailed`.
-- `ProjectionStore.statuses()` shows pending and failed work.
-
-### Changing a projection
-
-Add a second bean with a higher version. What happens next depends on its `Rollout`:
-
-**`REBUILD`**, the default, is for read models. The new version replays all events into its own tables while the old one
-keeps serving. Once it has caught up it becomes live; ask `ProjectionStore.liveVersion("balances")` which one to read.
-The old version stays up to date until you `retire` it, so you can `promote` it again to go back.
-
-**`HANDOVER`** is for side effects that must not be repeated. The first version only sees events from its registration
-on. A later version waits until you call `handover`, which reserves a marker position in the event sequence: every
-earlier event belongs to the old version and every later one to the new version, even while both are running.
-
-## Process managers
-
-A process manager turns events of several aggregates into commands. It has its own stream of the events it has seen,
-and its commands run in the same transaction. See `TransferProcess` in
-[Banking.kt](simple-es-core/src/testFixtures/kotlin/io/simplees/samples/Banking.kt) for a money transfer that refunds
-the sender when the recipient cannot be credited.
-
-Process managers always use `HANDOVER`.
-
-## Changing events
-
-From the smallest change to the largest:
-
-1. **Upcast.** Stored events stay as they are and old JSON is upgraded when read. Adding an optional field needs nothing.
-
-   ```kotlin
-   event<MoneyDeposited>("money-deposited", schemaVersion = 2) {
-       upcast(from = 1) { json -> json.put("currency", "EUR") }
-   }
-   ```
-
-   Old instances cannot read events of a newer version, so deploy the reading side first if both run at once.
-
-2. **Replace a stream.** `EventStore.replaceStream` rewrites the history of one aggregate, for example to merge or split
-   events; `EventStore.streams` lists the aggregates to go through. The originals move to an archive table, and read models replay the aggregate.
-
-3. **Move to a new store.** `StoreMigration` copies everything through a transformation into a second store, which can be
-   other tables or another database, and keeps following the old one. When the new read models are ready, `cutOver`
-   blocks writes briefly, copies the rest, and every instance using a `SwitchableEventStore` moves over.
-
-   During the cut-over writes fail with `StoreSealedException`; retry them. Process managers on the old store have to
-   finish first, and `cutOver` waits for that.
-
-## Testing
-
-`InMemoryEventStore` is both the event store and the projection store. `ProjectionRunner.runUntilIdle()` processes
-projections on the calling thread, so tests need no waiting:
-
-```kotlin
-val store = InMemoryEventStore(events)
-val accounts = AggregateRepository(Account, store)
-val balances = BalanceProjection()
-val runner = ProjectionRunner(store, store, listOf(balances))
-
-accounts.handle(id, OpenAccount("Ada"))
-runner.runUntilIdle()
-```
-
-It passes the same contract tests as the PostgreSQL store.
+See the [changelog](CHANGELOG.md) for what may change between versions.
 
 ## Building
 
@@ -171,5 +92,11 @@ It passes the same contract tests as the PostgreSQL store.
 ./gradlew build
 ```
 
-Needs a JDK 27 and a running Docker for Testcontainers. The published library still runs on Java 17. `./gradlew publishToMavenLocal` makes the library available to
+Needs a JDK 27, Node.js 22 or newer for the administration interface, and a running Docker for Testcontainers. The published library still runs on Java 17. `./gradlew publishToMavenLocal` makes the library available to
 other local projects.
+
+To run the tests on another version of PostgreSQL, add for example `-PpostgresVersion=18`.
+
+Races are tested without relying on luck. [Interleaving.kt](simple-es-postgres/src/test/kotlin/io/simplees/postgres/Interleaving.kt)
+wraps the `DataSource` and stops one operation before each of its SQL statements in turn while a second one runs, then
+checks what must hold whoever wins.

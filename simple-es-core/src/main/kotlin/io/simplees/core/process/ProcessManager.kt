@@ -3,6 +3,7 @@ package io.simplees.core.process
 import io.simplees.core.Aggregate
 import io.simplees.core.AggregateRepository
 import io.simplees.core.CommandRejectedException
+import io.simplees.core.EventMetadata
 import io.simplees.core.NewEvent
 import io.simplees.core.RecordedEvent
 import io.simplees.core.StreamId
@@ -25,7 +26,7 @@ class CommandGateway(repositories: List<AggregateRepository<*, *, *>>) {
         @Suppress("UNCHECKED_CAST") // Aggregate names are unique, so the repository accepts this command type.
         val repository = byName[dispatch.aggregate.name] as AggregateRepository<C, *, *>?
             ?: error("No repository for aggregate '${dispatch.aggregate.name}'")
-        repository.handle(dispatch.id, dispatch.command, metadata, attempts = 1)
+        repository.handle(dispatch.id, dispatch.command, metadata)
     }
 }
 
@@ -90,8 +91,15 @@ class ProcessManagerProjection<S : Any>(
             val processStream = streamId(processId)
             val (before, revision) = load(processStream)
             val state = manager.evolve(before, event.event)
-            val cause = mapOf(PROCESS_ID to processId.toString(), CAUSED_BY to "${event.stream}/${event.version}")
-            store.append(processStream, revision, listOf(NewEvent(event.event, event.metadata + cause)))
+            val cause = mapOf(
+                PROCESS_ID to processId.toString(),
+                EventMetadata.CAUSATION_ID to event.id.toString(),
+                EventMetadata.CORRELATION_ID to
+                    (event.metadata[EventMetadata.CORRELATION_ID] ?: event.id.toString()),
+            )
+            val copy = event.metadata - EventMetadata.COMMAND_ID + cause +
+                (EventMetadata.SOURCE_STREAM to event.stream.toString())
+            store.append(processStream, revision, listOf(NewEvent(event.event, copy)))
             manager.react(processId, state, event.event).forEach { send(processId, state, it, cause) }
         }
     }
@@ -118,6 +126,5 @@ class ProcessManagerProjection<S : Any>(
 
     companion object {
         const val PROCESS_ID = "process-id"
-        const val CAUSED_BY = "caused-by"
     }
 }

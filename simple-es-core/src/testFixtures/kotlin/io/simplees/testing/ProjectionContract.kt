@@ -1,22 +1,29 @@
 package io.simplees.testing
 
 import io.simplees.core.AggregateRepository
+import io.simplees.core.EventMetadata
 import io.simplees.core.NewEvent
+import io.simplees.core.PersonalDataEraser
 import io.simplees.core.RecordedEvent
 import io.simplees.core.StreamId
+import io.simplees.core.UnknownEventException
 import io.simplees.core.process.CommandGateway
 import io.simplees.core.process.ProcessManagerProjection
+import io.simplees.core.projection.AggregateProjection
 import io.simplees.core.projection.Projection
 import io.simplees.core.projection.ProjectionId
 import io.simplees.core.projection.ProjectionOptions
 import io.simplees.core.projection.ProjectionRunner
 import io.simplees.core.projection.ProjectionState
 import io.simplees.core.projection.Rollout
+import io.simplees.core.projection.caughtUp
 import io.simplees.samples.Account
+import io.simplees.samples.AccountEvent
 import io.simplees.samples.AccountOpened
 import io.simplees.samples.BalanceProjection
 import io.simplees.samples.Deposit
 import io.simplees.samples.MoneyDeposited
+import io.simplees.samples.MoneyWithdrawn
 import io.simplees.samples.OpenAccount
 import io.simplees.samples.RequestTransfer
 import io.simplees.samples.Transfer
@@ -27,8 +34,11 @@ import io.simplees.samples.TransferRequested
 import io.simplees.samples.TransferState
 import org.assertj.core.api.Assertions.assertThat
 import org.assertj.core.api.Assertions.assertThatThrownBy
+import org.assertj.core.api.Assertions.within
 import org.junit.jupiter.api.Test
 import java.time.Duration
+import java.time.Instant
+import java.time.temporal.ChronoUnit
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
 
@@ -122,6 +132,160 @@ abstract class ProjectionContract {
 
         assertThat(projection.balances).isEqualTo(mapOf(ada to 10L, grace to 20L))
         assertThat(store.projections.status(projection.id)!!.failedStreams).isZero()
+    }
+
+    @Test
+    fun `failures can be inspected, retried and skipped one by one`() {
+        val broken = mutableSetOf(ada, grace)
+        val projection = BalanceProjection(options = ProjectionOptions(maxAttempts = 1)) { id, event ->
+            if (id in broken && event == MoneyDeposited(13)) error("unlucky")
+        }
+        val runner = runner(projection)
+        open(ada, 10)
+        open(grace, 20)
+        runner.runUntilIdle()
+        listOf(ada, grace).forEach { accounts.handle(it, Deposit(13)) }
+        runner.runUntilIdle()
+
+        val failures = store.projections.failures(projection.id)
+        assertThat(failures.map { it.stream.id }).containsExactlyInAnyOrder(ada, grace)
+        assertThat(failures).allSatisfy {
+            assertThat(it.handledVersion).isEqualTo(2)
+            assertThat(it.failures).isEqualTo(1)
+            assertThat(it.error).contains("unlucky")
+            assertThat(it.parked).isTrue()
+        }
+        val firstPage = store.projections.failures(projection.id, limit = 1)
+        assertThat(firstPage + store.projections.failures(projection.id, after = firstPage.single().stream.id))
+            .isEqualTo(failures)
+
+        broken -= ada
+        store.projections.retry(projection.id, accounts.streamId(ada))
+        assertThatThrownBy { store.projections.skip(projection.id, accounts.streamId(grace), toVersion = 4) }
+            .isInstanceOf(IllegalArgumentException::class.java)
+        accounts.handle(grace, Deposit(5))
+        store.projections.skip(projection.id, accounts.streamId(grace), toVersion = 3)
+        runner.runUntilIdle()
+
+        assertThat(projection.balances).isEqualTo(mapOf(ada to 23L, grace to 25L))
+        assertThat(store.projections.failures(projection.id)).isEmpty()
+        assertThatThrownBy { store.projections.retry(projection.id, accounts.streamId(ada)) }
+            .isInstanceOf(IllegalArgumentException::class.java)
+    }
+
+    @Test
+    fun `a corrected projection can be replayed for one stream or for all`() {
+        var factor = 2L
+        val balances = mutableMapOf<UUID, Long>()
+        val projection = object : AggregateProjection<AccountEvent>(Account, "replayed") {
+            override fun project(id: UUID, events: List<RecordedEvent<AccountEvent>>) {
+                val sum = events.map { it.event }.filterIsInstance<MoneyDeposited>().sumOf { it.amount }
+                balances.merge(id, sum * factor, Long::plus)
+            }
+
+            override fun reset(id: UUID) {
+                balances.remove(id)
+            }
+        }
+        val runner = runner(projection)
+        open(ada, 1, 2)
+        open(grace, 5)
+        runner.runUntilIdle()
+        assertThat(balances).isEqualTo(mapOf(ada to 6L, grace to 10L))
+
+        factor = 1
+        store.projections.replay(projection.id, accounts.streamId(ada))
+        runner.runUntilIdle()
+        assertThat(balances).isEqualTo(mapOf(ada to 3L, grace to 10L))
+
+        store.projections.replayAll(projection.id)
+        accounts.handle(ada, Deposit(4))
+        runner.runUntilIdle()
+        assertThat(balances).isEqualTo(mapOf(ada to 7L, grace to 5L))
+        assertThat(store.projections.status(projection.id)!!.caughtUp).isTrue()
+    }
+
+    @Test
+    fun `a projection can wait to be launched`() {
+        open(ada, 5)
+        val projection = BalanceProjection(options = ProjectionOptions(startPaused = true))
+        val runner = runner(projection)
+        runner.runUntilIdle()
+        assertThat(projection.balances).isEmpty()
+
+        store.projections.resume(projection.id)
+        runner.runUntilIdle()
+        assertThat(projection.balances).isEqualTo(mapOf(ada to 5L))
+    }
+
+    @Test
+    fun `side effects cannot be replayed`() {
+        val recorder = Recorder()
+        store.projections.register(recorder)
+        open(ada)
+
+        assertThatThrownBy { store.projections.replay(recorder.id, accounts.streamId(ada)) }
+            .isInstanceOf(IllegalStateException::class.java)
+        assertThatThrownBy { store.projections.replayAll(recorder.id) }.isInstanceOf(IllegalStateException::class.java)
+    }
+
+    @Test
+    fun `status shows how long work has been waiting`() {
+        val projection = BalanceProjection()
+        store.projections.register(projection)
+        assertThat(store.projections.status(projection.id)!!.oldestPendingAt).isNull()
+        open(ada)
+
+        assertThat(store.projections.status(projection.id)!!.oldestPendingAt)
+            .isCloseTo(Instant.now(), within(1, ChronoUnit.MINUTES))
+    }
+
+    @Test
+    fun `an event this application does not know is left to a newer one`() {
+        val options = ProjectionOptions(maxAttempts = 1, initialBackoff = Duration.ZERO)
+        val outdated = BalanceProjection(options = options) { _, _ -> throw UnknownEventException("from the future") }
+        open(ada, 10)
+        runner(outdated).runUntilIdle()
+
+        val status = store.projections.status(outdated.id)!!
+        assertThat(status.failedStreams).isZero()
+        assertThat(status.pendingTasks).isPositive()
+
+        val current = BalanceProjection()
+        await("the newer instance has handled it") {
+            runner(current).runUntilIdle()
+            current.balances[ada] == 10L
+        }
+    }
+
+    @Test
+    fun `an Error counts as a failure and does not stop the projection`() {
+        val projection = BalanceProjection(options = ProjectionOptions(maxAttempts = 1)) { id, _ ->
+            if (id == ada) throw NoClassDefFoundError("injected")
+        }
+        runner(projection, poll = Duration.ofMillis(20)).use {
+            it.start()
+            repeat(3) { accounts.handle(ada, if (accounts.load(ada).exists) Deposit(1) else OpenAccount("Ada")) }
+            await("the failure is recorded") { store.projections.status(projection.id)!!.failedStreams == 1L }
+            open(grace, 5)
+            await("others are still handled") { projection.balances[grace] == 5L }
+        }
+    }
+
+    @Test
+    fun `a retired projection that is still in the code stays off without disturbing the application`() {
+        val v1 = BalanceProjection(1)
+        val v2 = BalanceProjection(2)
+        runner(v1, v2).runUntilIdle()
+        store.projections.retire(v1.id)
+
+        runner(v1, v2, poll = Duration.ofMillis(20)).use {
+            it.start()
+            open(ada, 5)
+            await("the live version works") { v2.balances[ada] == 5L }
+        }
+        assertThat(v1.balances).isEmpty()
+        assertThat(state(v1)).isEqualTo(ProjectionState.RETIRED)
     }
 
     @Test
@@ -297,6 +461,66 @@ abstract class ProjectionContract {
     private val transfers by lazy { AggregateRepository(Transfer, store.events) }
     private val process by lazy {
         ProcessManagerProjection(TransferProcess(), store.events, CommandGateway(listOf(accounts, transfers)))
+    }
+
+    @Test
+    fun `everything a request leads to shares its correlation id`() {
+        val transfers = AggregateRepository(Transfer, store.events)
+        val process = ProcessManagerProjection(TransferProcess(), store.events, CommandGateway(listOf(accounts, transfers)))
+        val runner = runner(process)
+        runner.runUntilIdle()
+        open(ada, 100)
+        open(grace)
+        val id = UUID.randomUUID()
+        transfers.handle(
+            id, RequestTransfer(ada, grace, 30), mapOf(EventMetadata.CORRELATION_ID to "request-7"), commandId = "command-7",
+        )
+        runner.runUntilIdle()
+
+        val requested = store.events.read(transfers.streamId(id)).events.first()
+        val withdrawn = store.events.read(accounts.streamId(ada)).events.last()
+        val completed = store.events.read(transfers.streamId(id)).events.last()
+        assertThat(completed.version).isEqualTo(2)
+        assertThat(listOf(withdrawn, completed).map { it.metadata[EventMetadata.CORRELATION_ID] }).containsOnly("request-7")
+        assertThat(withdrawn.metadata[EventMetadata.CAUSATION_ID]).isEqualTo(requested.id.toString())
+        assertThat(withdrawn.metadata).doesNotContainKey(EventMetadata.COMMAND_ID)
+    }
+
+    @Test
+    fun `personal data is erased from events, copies and read models`() {
+        val transfers = AggregateRepository(Transfer, store.events)
+        val process = ProcessManagerProjection(TransferProcess(), store.events, CommandGateway(listOf(accounts, transfers)))
+        val amounts = mutableMapOf<UUID, List<Any>>()
+        val readModel = object : AggregateProjection<AccountEvent>(Account, "amounts") {
+            override fun project(id: UUID, events: List<RecordedEvent<AccountEvent>>) {
+                amounts.merge(id, events.map { it.event }, List<Any>::plus)
+            }
+
+            override fun reset(id: UUID) {
+                amounts.remove(id)
+            }
+        }
+        val runner = runner(process, readModel)
+        runner.runUntilIdle()
+        open(ada, 777)
+        open(grace)
+        val id = UUID.randomUUID()
+        transfers.handle(id, RequestTransfer(ada, grace, 777))
+        runner.runUntilIdle()
+
+        val stream = accounts.streamId(ada)
+        val eraser = PersonalDataEraser(store.events) { if (it is MoneyWithdrawn) it.copy(amount = 0) else it }
+        assertThat(store.events.copiesOf(stream)).hasSize(1)
+        eraser.erase(stream)
+        runner.runUntilIdle()
+
+        val copies = store.events.copiesOf(stream).flatMap { store.events.read(it).events }
+        val everything = store.events.read(stream).events + copies
+        assertThat(everything.map { it.event }.filterIsInstance<MoneyWithdrawn>()).hasSize(2).allMatch { it.amount == 0L }
+        assertThat(copies.map { it.event }).contains(TransferRequested(ada, grace, 777))
+        assertThat(amounts.getValue(ada).filterIsInstance<MoneyWithdrawn>()).allMatch { it.amount == 0L }
+        assertThat(store.events.purgeArchive(stream)).describedAs("left in the archive").isZero()
+        assertThat(transfers.load(id).state).isEqualTo(TransferState.COMPLETED)
     }
 
     @Test

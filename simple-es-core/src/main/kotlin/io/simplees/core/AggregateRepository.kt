@@ -2,6 +2,8 @@ package io.simplees.core
 
 import io.simplees.core.store.EventStore
 import io.simplees.core.store.Snapshot
+import org.slf4j.LoggerFactory
+import tools.jackson.core.JacksonException
 import tools.jackson.databind.json.JsonMapper
 import java.util.UUID
 import kotlin.reflect.KClass
@@ -40,6 +42,8 @@ class AggregateRepository<C : Any, S : Any, E : Any>(
     private val store: EventStore,
     private val snapshotting: Snapshotting<S>? = null,
 ) {
+    private val log = LoggerFactory.getLogger(javaClass)
+
     fun streamId(id: UUID) = StreamId(aggregate.name, id)
 
     fun load(id: UUID): Loaded<S> = load(id, Long.MAX_VALUE)
@@ -53,27 +57,45 @@ class AggregateRepository<C : Any, S : Any, E : Any>(
     /**
      * Executes [command] and stores the resulting events.
      *
-     * When another writer wins, the command is decided again on fresh state, up to [attempts] times in total.
+     * When another writer changes the aggregate in the meantime, nothing is stored and this throws
+     * [ConcurrencyException]. Pass more [attempts] to have the command decided again on the new state instead, which
+     * suits commands that do not depend on what the caller has seen before.
+     *
+     * @param expected revision the caller has seen, for example when the user opened a form. If the aggregate has
+     *   changed since, this throws [ConcurrencyException] whatever the number of [attempts].
+     * @param commandId identifies the request. When it is sent again, for example after a timeout, nothing is stored
+     *   and the current state is returned.
      */
     fun handle(
         id: UUID,
         command: C,
         metadata: Map<String, String> = emptyMap(),
-        attempts: Int = 3,
+        attempts: Int = 1,
+        expected: Revision? = null,
+        commandId: String? = null,
     ): Loaded<S> {
         require(attempts > 0) { "attempts must be positive" }
-        repeat(attempts - 1) {
+        val allMetadata = if (commandId == null) metadata else metadata + (EventMetadata.COMMAND_ID to commandId)
+        fun alreadyHandled() = commandId != null && store.hasCommand(streamId(id), commandId)
+
+        var attempt = 1
+        while (true) {
+            if (alreadyHandled()) return load(id)
             try {
-                return handleOnce(id, command, metadata)
-            } catch (_: ConcurrencyException) {
-                // Decide again on the state the other writer produced.
+                return handleOnce(id, command, allMetadata, expected)
+            } catch (e: ConcurrencyException) {
+                // Otherwise decide again on the state the other writer produced.
+                if (!alreadyHandled() && (expected != null || attempt++ == attempts)) throw e
+            } catch (e: CommandRejectedException) {
+                // Perhaps because the same command has just been stored, and it cannot be executed twice.
+                if (!alreadyHandled()) throw e
             }
         }
-        return handleOnce(id, command, metadata)
     }
 
-    private fun handleOnce(id: UUID, command: C, metadata: Map<String, String>): Loaded<S> {
+    private fun handleOnce(id: UUID, command: C, metadata: Map<String, String>, expected: Revision?): Loaded<S> {
         val current = load(id)
+        if (expected != null && expected != current.revision) throw ConcurrencyException(streamId(id), expected)
         val events = aggregate.decide(command, current.state)
         if (events.isEmpty()) return current
 
@@ -99,11 +121,18 @@ class AggregateRepository<C : Any, S : Any, E : Any>(
             val slice = store.read(stream, snapshot.revision.version, toVersion)
             // The history may have been replaced after the snapshot was read.
             if (slice.revision.copy(version = 0) == snapshot.revision.copy(version = 0)) {
-                val state = snapshotting!!.mapper.readValue(snapshot.payload, snapshotting.stateClass.java)
-                return fold(id, state, slice)
+                val state = readState(stream, snapshot)
+                if (state != null) return fold(id, state, slice)
             }
         }
         return fold(id, aggregate.initialState, store.read(stream, toVersion = toVersion))
+    }
+
+    private fun readState(stream: StreamId, snapshot: Snapshot): S? = try {
+        snapshotting!!.mapper.readValue(snapshot.payload, snapshotting.stateClass.java)
+    } catch (e: JacksonException) {
+        log.warn("Ignoring an unreadable snapshot of {}; was its schemaVersion not increased?", stream, e)
+        null
     }
 
     private fun usableSnapshot(stream: StreamId, toVersion: Long): Snapshot? {

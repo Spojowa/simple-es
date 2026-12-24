@@ -6,7 +6,10 @@ import io.simplees.samples.bankingEvents
 import io.simplees.samples.courseEvents
 
 /** One empty event store with its projections. */
-class TestStore(val events: SealableEventStore, val projections: ProjectionStore)
+class TestStore(
+    val events: SealableEventStore,
+    val projections: ProjectionStore,
+)
 
 val sampleEvents = bankingEvents + courseEvents
 

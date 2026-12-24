@@ -1,1 +1,2 @@
 io.simplees.spring.SimpleEsAutoConfiguration
+io.simplees.spring.SimpleEsActuatorAutoConfiguration

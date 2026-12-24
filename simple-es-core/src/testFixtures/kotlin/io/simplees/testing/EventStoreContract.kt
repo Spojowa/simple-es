@@ -10,6 +10,7 @@ import io.simplees.core.StreamId
 import io.simplees.core.store.Snapshot
 import io.simplees.core.store.StoreSealedException
 import io.simplees.core.store.StoreState
+import io.simplees.core.store.StreamAppend
 import io.simplees.samples.Account
 import io.simplees.samples.AccountOpened
 import io.simplees.samples.AccountState
@@ -52,6 +53,33 @@ abstract class EventStoreContract {
         assertThat(events.map { it.position }).isSorted.doesNotHaveDuplicates()
         assertThat(events.first().event).isEqualTo(AccountOpened("Ada"))
         assertThat(events.first().metadata).isEqualTo(mapOf("user" to "teller-1"))
+    }
+
+    @Test
+    fun `appends to several streams, all or nothing`() {
+        accounts.handle(id, OpenAccount("Ada"))
+        val other = StreamId("account", UUID.randomUUID())
+        val unknown = StreamId("account", UUID.randomUUID())
+        val deposits = List(2) { NewEvent<Any>(MoneyDeposited(5)) }
+
+        store.appendAll(
+            listOf(
+                StreamAppend(stream, Revision(1), deposits),
+                StreamAppend(other, Revision.NONE, listOf(NewEvent<Any>(AccountOpened("Grace"))) + deposits),
+            ),
+        )
+        val latest = store.latest(listOf(stream, other, unknown))
+        assertThat(latest.keys).containsExactlyInAnyOrder(stream, other)
+        assertThat(latest.values.map { it.revision }).containsOnly(Revision(3))
+        assertThat(latest.values.map { it.events.single().version }).containsOnly(3L)
+        assertThat(accounts.load(id).state.balance).isEqualTo(10)
+        assertThat(accounts.load(other.id).state).isEqualTo(AccountState("Grace", 10))
+        assertThat(store.read(stream).events.map { it.position }).isSorted
+
+        assertThatThrownBy {
+            store.appendAll(listOf(StreamAppend(unknown, null, deposits), StreamAppend(stream, Revision(1), deposits)))
+        }.isInstanceOf(ConcurrencyException::class.java)
+        assertThat(store.latest(listOf(unknown))).isEmpty()
     }
 
     @Test
@@ -166,6 +194,54 @@ abstract class EventStoreContract {
         assertThat(courses.load(id).state.title).isEqualTo("Forged")
         val newSchema = AggregateRepository(Course, store, Snapshotting.every<CourseState>(5, schemaVersion = 2))
         assertThat(newSchema.load(id).state.title).isEqualTo("Kotlin")
+    }
+
+    @Test
+    fun `a repeated command is handled once`() {
+        accounts.handle(id, OpenAccount("Ada"))
+        val first = accounts.handle(id, Deposit(10), commandId = "request-1")
+        accounts.handle(id, Deposit(5))
+
+        val repeated = accounts.handle(id, Deposit(10), commandId = "request-1")
+
+        assertThat(first.state.balance).isEqualTo(10)
+        assertThat(repeated.state.balance).isEqualTo(15)
+        assertThat(accounts.handle(id, Deposit(10), commandId = "request-2").state.balance).isEqualTo(25)
+        assertThat(accounts.handle(UUID.randomUUID(), OpenAccount("Grace"), commandId = "request-1").version).isEqualTo(1)
+    }
+
+    @Test
+    fun `a command can insist on the revision its sender has seen`() {
+        accounts.handle(id, OpenAccount("Ada"))
+        val seen = accounts.handle(id, Deposit(10)).revision
+        accounts.handle(id, Deposit(5))
+
+        assertThatThrownBy { accounts.handle(id, Withdraw(10), attempts = 5, expected = seen) }
+            .isInstanceOf(ConcurrencyException::class.java)
+        accounts.handle(id, Withdraw(10), expected = accounts.load(id).revision)
+        assertThat(accounts.load(id).state.balance).isEqualTo(5)
+    }
+
+    @Test
+    fun `events have an id that survives copying`() {
+        accounts.handle(id, OpenAccount("Ada"))
+        accounts.handle(id, Deposit(10))
+        val before = store.read(stream).events.map { it.id }
+
+        store.replaceStream(stream) { events -> events.map { it.toNewEvent() } }
+
+        assertThat(before).doesNotHaveDuplicates()
+        assertThat(store.read(stream).events.map { it.id }).isEqualTo(before)
+    }
+
+    @Test
+    fun `an unreadable snapshot is ignored`() {
+        val withSnapshots = AggregateRepository(Account, store, Snapshotting.every(2))
+        withSnapshots.handle(id, OpenAccount("Ada"))
+        withSnapshots.handle(id, Deposit(7))
+        store.saveSnapshot(stream, Snapshot(Revision(2), 1, """{"owner":"Ada","balance":"seven"}"""))
+
+        assertThat(withSnapshots.load(id).state).isEqualTo(AccountState("Ada", 7))
     }
 
     @Test

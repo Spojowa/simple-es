@@ -52,10 +52,25 @@ class ProjectionRunner(
     fun start() {
         if (job != null) return
         workers.sortedBy { it.projection.id.version }.forEach { store.register(it.projection) }
+        reportMismatches()
         val supervisor = SupervisorJob()
         val scope = CoroutineScope(supervisor + dispatcher)
         workers.forEach { it.launchIn(scope) }
         job = supervisor
+    }
+
+    private fun reportMismatches() {
+        val known = workers.map { it.projection.id }.toSet()
+        val (retired, active) = store.statuses().partition { it.state == ProjectionState.RETIRED }
+        retired.filter { it.id in known }.forEach {
+            log.error("Projection {} was retired and does nothing. Remove it, or use a new version", it.id)
+        }
+        active.filter { it.id !in known }.forEach {
+            log.warn(
+                "Projection {} is not part of this application, but events are still queued for it ({} waiting). " +
+                    "Retire it unless another application runs it", it.id, it.pendingTasks,
+            )
+        }
     }
 
     /** Stops processing after the streams being handled right now are finished. */
@@ -104,7 +119,8 @@ class ProjectionRunner(
                         drain()
                     } catch (e: CancellationException) {
                         throw e
-                    } catch (e: Exception) {
+                    } catch (e: Throwable) {
+                        // Errors too: a coroutine that ends here would never be started again.
                         log.error("Projection {} could not process its queue; trying again later", projection.id, e)
                     }
                     withTimeoutOrNull(pollInterval.toMillis()) { signal.receive() }

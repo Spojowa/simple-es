@@ -2,16 +2,22 @@ package io.simplees.core.migration
 
 import io.simplees.core.NewEvent
 import io.simplees.core.RecordedEvent
+import io.simplees.core.Revision
 import io.simplees.core.StreamId
+import io.simplees.core.newEventId
 import io.simplees.core.projection.Projection
 import io.simplees.core.projection.ProjectionId
 import io.simplees.core.projection.ProjectionOptions
 import io.simplees.core.projection.ProjectionState
+import io.simplees.core.projection.ProjectionStatus
 import io.simplees.core.projection.ProjectionStore
 import io.simplees.core.projection.Rollout
+import io.simplees.core.projection.StreamEvents
 import io.simplees.core.projection.caughtUp
 import io.simplees.core.store.EventStore
 import io.simplees.core.store.SealableEventStore
+import io.simplees.core.store.StoreState
+import io.simplees.core.store.StreamAppend
 import java.time.Duration
 
 /**
@@ -24,6 +30,8 @@ import java.time.Duration
  *
  * Copying is idempotent, so the stores may be in different databases.
  *
+ * @param options by default, up to 100 aggregates are copied in one transaction. A higher
+ *   [ProjectionOptions.concurrency] is faster but leaves less of the database to the application.
  * @param transform turns each event into zero or more events of the new store. It must be pure, because it can
  *   run more than once. Use [RecordedEvent.toNewEvent] to keep metadata and time.
  */
@@ -32,9 +40,14 @@ class StoreMigration(
     private val source: SealableEventStore,
     private val sourceProjections: ProjectionStore,
     private val target: EventStore,
-    options: ProjectionOptions = ProjectionOptions(),
+    options: ProjectionOptions = ProjectionOptions(maxStreamsPerTransaction = 100),
     private val transform: (RecordedEvent<Any>) -> List<NewEvent<Any>> = { listOf(it.toNewEvent()) },
 ) {
+    val name: String = name
+
+    /** Whether the old store is still in use, and how far the replication is, null if it has not been started. */
+    fun status(): Pair<StoreState, ProjectionStatus?> = source.state() to sourceProjections.status(replication.id)
+
     init {
         require(options.rollout == Rollout.REBUILD) { "Replication has to start from the first event" }
     }
@@ -44,16 +57,23 @@ class StoreMigration(
         override val aggregateTypes = Projection.ALL_AGGREGATES
         override val options = options
 
-        override fun handle(stream: StreamId, events: List<RecordedEvent<Any>>) = target.transaction {
-            val revision = target.read(stream, toVersion = 0).revision
-            val copied = target.read(stream, afterVersion = revision.version - 1).events
-                .lastOrNull()?.metadata?.get(SOURCE_VERSION)?.toLong() ?: 0
-            val copies = events.filter { it.version > copied }.flatMap { original ->
-                transform(original).map {
-                    it.copy(metadata = it.metadata + (SOURCE_VERSION to original.version.toString()))
-                }
+        override fun handle(stream: StreamId, events: List<RecordedEvent<Any>>) =
+            handleAll(listOf(StreamEvents(stream, events)))
+
+        override fun handleAll(streams: List<StreamEvents>) = target.transaction {
+            val latest = target.latest(streams.map { it.stream })
+            val appends = streams.mapNotNull { (stream, events) ->
+                val copied = latest[stream]?.events?.lastOrNull()?.metadata?.get(SOURCE_VERSION)?.toLong() ?: 0
+                val copies = events.filter { it.version > copied }.flatMap(::copy)
+                if (copies.isEmpty()) null else StreamAppend(stream, latest[stream]?.revision ?: Revision.NONE, copies)
             }
-            if (copies.isNotEmpty()) target.append(stream, revision, copies)
+            target.appendAll(appends)
+        }
+
+        private fun copy(original: RecordedEvent<Any>) = transform(original).mapIndexed { index, it ->
+            // Only one of several events can keep the identity of the original.
+            val id = if (index > 0 && it.id == original.id) newEventId() else it.id
+            it.copy(id = id, metadata = it.metadata + (SOURCE_VERSION to original.version.toString()))
         }
 
         override fun reset(stream: StreamId) {

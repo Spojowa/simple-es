@@ -41,14 +41,23 @@ curl -s localhost:8080/transfers -H 'content-type: application/json' -d '{"from"
 | `GET /accounts/{id}` | One account, computed from its events |
 | `GET /accounts/{id}?version=2` | The same account after its second event |
 | `GET /accounts/{id}/history` | Its events |
-| `POST /accounts/{id}/withdrawals` | Refused with status 422 if the balance is too low |
+| `POST /accounts/{id}/withdrawals` | Refused with status 422 if the balance is too low, or 409 if the account changed meanwhile |
 | `GET /transfers/{id}` | Whether the transfer has completed, or why it failed |
 | `GET /projections` | State of the projections, including pending and failed work |
 
 A transfer to an id that does not exist fails, and the money goes back to the sender. The sender's history then shows both
 the withdrawal and the refund.
 
-To look at the tables, run this in the `examples/spring-boot-postgres` directory while the application is running:
+## Look inside
+
+Open <http://localhost:8080/simple-es> and sign in as `admin` with the password `admin`, or as `viewer` with `viewer`, who
+cannot change anything. There you can:
+
+- open an account, compare its state between versions, and erase its owner's name,
+- find the events of one transfer: open any of them and follow *Related events*,
+- replay the read model `account-overview@v1`.
+
+To look at the tables instead, run this in the `examples/spring-boot-postgres` directory while the application is running:
 
 ```bash
 docker compose exec postgres psql -U bank -c 'SELECT version, event_type, payload FROM events.es_event ORDER BY position'
@@ -70,4 +79,6 @@ docker compose down -v
   refunds it when needed.
 - [AccountOverview.kt](src/main/kotlin/io/simplees/examples/bank/AccountOverview.kt) is the read model, an ordinary table
   updated in the same transaction as the projection's progress.
+- [Administration.kt](src/main/kotlin/io/simplees/examples/bank/Administration.kt) sets up the logins and what erasing an
+  account means.
 - [application.yaml](src/main/resources/application.yaml) puts the event tables into a schema of their own.

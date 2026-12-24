@@ -13,7 +13,19 @@ data class ProjectionId(val name: String, val version: Int = 1) {
     }
 
     override fun toString() = "$name@v$version"
+
+    companion object {
+        /** Reads what [toString] returns. */
+        fun parse(text: String): ProjectionId {
+            val version = text.substringAfterLast("@v", "").toIntOrNull()
+            requireNotNull(version) { "'$text' is not of the form name@v1" }
+            return ProjectionId(text.substringBeforeLast("@v"), version)
+        }
+    }
 }
+
+/** The next [events] of one [stream]. */
+data class StreamEvents(val stream: StreamId, val events: List<RecordedEvent<Any>>)
 
 /** How a new version of a projection takes over from the previous one. */
 enum class Rollout {
@@ -36,6 +48,11 @@ enum class Rollout {
  * @property concurrency streams processed at the same time by one application instance
  * @property maxAttempts failures after which a stream is parked until a new event arrives or
  *   [ProjectionStore.retryFailed] is called
+ * @property maxStreamsPerTransaction most streams handled in one transaction. More than one makes rebuilding a lot
+ *   faster if the projection writes them together in [Projection.handleAll]. The store starts with a few and takes more
+ *   while transactions stay short. When one fails, its streams are separated until only the broken ones are left out.
+ *   Only for [Rollout.REBUILD], and only for effects that are rolled back with the transaction or can be repeated.
+ * @property startPaused register the projection without processing anything until [ProjectionStore.resume] is called
  * @property autoPromote make a [Rollout.REBUILD] version live as soon as it has caught up
  */
 data class ProjectionOptions(
@@ -47,12 +64,21 @@ data class ProjectionOptions(
     val initialBackoff: Duration = Duration.ofSeconds(1),
     val maxBackoff: Duration = Duration.ofMinutes(5),
     val autoPromote: Boolean = true,
+    val startPaused: Boolean = false,
+    val maxStreamsPerTransaction: Int = 1,
 ) {
     init {
         require(batchSize > 0 && backfillBatchSize > 0) { "Batch sizes must be positive" }
         require(concurrency > 0) { "Concurrency must be positive" }
         require(maxAttempts > 0) { "maxAttempts must be positive" }
+        require(maxStreamsPerTransaction in 1..1000) { "maxStreamsPerTransaction must be between 1 and 1000" }
+        require(maxStreamsPerTransaction == 1 || rollout == Rollout.REBUILD) {
+            "Side effects of several streams must not depend on each other"
+        }
     }
+
+    /** Delay before another attempt at an event this application does not know. */
+    val deferral: Duration get() = maxOf(initialBackoff, Duration.ofSeconds(1))
 
     /** Delay before the retry that follows failure number [attempt], doubling each time. */
     fun backoff(attempt: Int): Duration {
@@ -77,6 +103,12 @@ interface Projection {
     val options: ProjectionOptions get() = ProjectionOptions()
 
     fun handle(stream: StreamId, events: List<RecordedEvent<Any>>)
+
+    /**
+     * Handles several streams in one transaction. Override this to write them with fewer statements. See
+     * [ProjectionOptions.maxStreamsPerTransaction].
+     */
+    fun handleAll(streams: List<StreamEvents>) = streams.forEach { handle(it.stream, it.events) }
 
     /**
      * Removes everything stored for [stream]. Called before the stream is replayed because its history was

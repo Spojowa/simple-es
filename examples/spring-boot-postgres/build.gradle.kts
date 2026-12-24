@@ -5,6 +5,9 @@ plugins {
 
 dependencies {
     implementation(project(":simple-es-spring-boot-starter"))
+    implementation(project(":simple-es-admin"))
+    implementation("org.springframework.boot:spring-boot-starter-actuator")
+    implementation("org.springframework.boot:spring-boot-starter-security")
     implementation("org.springframework.boot:spring-boot-starter-webmvc")
 
     // Starts the database in compose.yaml together with the application.

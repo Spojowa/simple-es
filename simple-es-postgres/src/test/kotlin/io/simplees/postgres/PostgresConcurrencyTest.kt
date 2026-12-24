@@ -191,6 +191,31 @@ class PostgresConcurrencyTest {
     }
 
     @Test
+    fun `a registration that has to wait lets other writers pass`() {
+        val writing = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val long = thread {
+            store.events.transaction {
+                accounts.handle(UUID.randomUUID(), OpenAccount("Ada"))
+                writing.countDown()
+                release.await(20, TimeUnit.SECONDS)
+            }
+        }
+        writing.await(10, TimeUnit.SECONDS)
+        val registering = startUntilBlocked { store.projections.register(BalanceProjection()) }
+
+        // Without giving way, this would wait until the long transaction ends.
+        val writes = startUntilBlocked { repeat(5) { accounts.handle(UUID.randomUUID(), OpenAccount("Grace")) } }
+        writes.get(5, TimeUnit.SECONDS)
+        assertThat(registering.isDone).isFalse()
+
+        release.countDown()
+        long.join()
+        registering.get(5, TimeUnit.SECONDS)
+        assertThat(store.projections.statuses()).hasSize(1)
+    }
+
+    @Test
     fun `registration waits for running transactions, so backfill sees their events`() {
         val id = UUID.randomUUID()
         val projection = BalanceProjection()

@@ -59,6 +59,14 @@ class BankApplicationTest(@param:Autowired private val accounts: Accounts) {
     }
 
     @Test
+    fun `the administration interface asks for a login`() {
+        val answer = http.get().uri("/simple-es/").retrieve().toEntity<String>()
+
+        assertThat(answer.statusCode).isEqualTo(HttpStatus.FOUND)
+        assertThat(answer.headers.location).hasPath("/login")
+    }
+
+    @Test
     fun `transfers money and updates the overview`() {
         val ada = open("Ada", cents = 100_00)
         val grace = open("Grace")
@@ -84,6 +92,23 @@ class BankApplicationTest(@param:Autowired private val accounts: Accounts) {
         assertThat(result.status).isEqualTo(TransferStatus.FAILED)
         assertThat(result.reason).isEqualTo("Account does not exist")
         assertThat(accounts.load(ada).state.balance).isEqualTo(50_00)
+    }
+
+    @Test
+    fun `projections can be watched and replayed over HTTP`() {
+        open("Ada", cents = 5)
+        val overview = get<List<Map<String, Any?>>>("/actuator/simplees").map { it["id"] as String }
+            .single { "process" !in it }
+
+        val replay = post<Void>("/actuator/simplees/$overview", mapOf("action" to "replay"))
+
+        assertThat(replay.statusCode.is2xxSuccessful).isTrue()
+        await("everything is handled again") {
+            get<List<Map<String, Any?>>>("/actuator/simplees").all { it["pendingTasks"] == 0 && it["backfilled"] == true }
+        }
+        assertThat(get<List<Any>>("/actuator/simplees/$overview")).describedAs("failures").isEmpty()
+        assertThat(get<Map<String, Any>>("/actuator/health").toString()).contains("simpleEs")
+        assertThat(get<Map<String, Any>>("/actuator/metrics/simple.es.events.appended")).containsKey("measurements")
     }
 
     @Test

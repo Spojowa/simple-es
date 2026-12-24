@@ -2,6 +2,7 @@ package io.simplees.spring
 
 import io.simplees.core.AggregateRepository
 import io.simplees.core.EventTypes
+import io.simplees.core.Instrumentation
 import io.simplees.core.process.CommandGateway
 import io.simplees.core.process.ProcessManager
 import io.simplees.core.process.ProcessManagerProjection
@@ -51,7 +52,18 @@ class SimpleEsAutoConfiguration {
         eventTypes: ObjectProvider<EventTypes>,
         schema: PostgresSchema,
         transactionManager: PlatformTransactionManager,
-    ) = PostgresEventStore(dataSource, eventTypes.combined(), schema, transactionManager)
+        instrumentation: ObjectProvider<Instrumentation>,
+        properties: SimpleEsProperties,
+    ): PostgresEventStore {
+        if (!properties.migrate) schema.verify(dataSource)
+        val types = eventTypes.combined()
+        val store = PostgresEventStore(
+            dataSource, types, schema, transactionManager,
+            instrumentation = instrumentation.getIfAvailable { Instrumentation.NONE },
+        )
+        properties.eventTypeCheck.verify(types, store)
+        return store
+    }
 
     @Bean
     @ConditionalOnMissingBean(ProjectionStore::class)
@@ -60,7 +72,11 @@ class SimpleEsAutoConfiguration {
         eventTypes: ObjectProvider<EventTypes>,
         schema: PostgresSchema,
         transactionManager: PlatformTransactionManager,
-    ) = PostgresProjectionStore(dataSource, eventTypes.combined(), schema, transactionManager)
+        instrumentation: ObjectProvider<Instrumentation>,
+    ) = PostgresProjectionStore(
+        dataSource, eventTypes.combined(), schema, transactionManager,
+        instrumentation.getIfAvailable { Instrumentation.NONE },
+    )
 
     @Bean
     @ConditionalOnMissingBean

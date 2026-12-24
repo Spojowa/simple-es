@@ -74,7 +74,8 @@ class MigrationScenario(private val dataSource: DataSource) {
             // For a moment nothing can be written. Waiting and trying again is all an application has to do.
             while (true) {
                 try {
-                    parcels.handle(id, ScanParcel("depot"))
+                    // A scan is valid whatever else happened to the parcel, so it may simply be decided again.
+                    parcels.handle(id, ScanParcel("depot"), attempts = 100)
                     break
                 } catch (_: StoreSealedException) {
                     refusedDuringCutOver.incrementAndGet()

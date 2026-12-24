@@ -1,14 +1,19 @@
 package io.simplees.core.memory
 
 import io.simplees.core.ConcurrencyException
+import io.simplees.core.EventMetadata
 import io.simplees.core.EventTypes
+import io.simplees.core.Instrumentation
 import io.simplees.core.NewEvent
 import io.simplees.core.RecordedEvent
 import io.simplees.core.Revision
 import io.simplees.core.SerializedEvent
+import io.simplees.core.StoredEventType
 import io.simplees.core.StreamId
 import io.simplees.core.StreamSlice
+import io.simplees.core.UnknownEventException
 import io.simplees.core.projection.Projection
+import io.simplees.core.projection.ProjectionFailure
 import io.simplees.core.projection.ProjectionId
 import io.simplees.core.projection.ProjectionState
 import io.simplees.core.projection.ProjectionStatus
@@ -23,6 +28,7 @@ import io.simplees.core.store.StoreSealedException
 import io.simplees.core.store.StoreState
 import org.slf4j.LoggerFactory
 import java.time.Clock
+import java.time.Duration
 import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
@@ -38,6 +44,7 @@ import kotlin.concurrent.withLock
 class InMemoryEventStore(
     private val eventTypes: EventTypes,
     private val clock: Clock = Clock.systemUTC(),
+    private val instrumentation: Instrumentation = Instrumentation.NONE,
 ) : SealableEventStore, ProjectionStore {
     private val log = LoggerFactory.getLogger(javaClass)
     private val lock = ReentrantLock()
@@ -74,21 +81,26 @@ class InMemoryEventStore(
         expected: Revision?,
         events: List<NewEvent<Any>>,
     ): List<RecordedEvent<Any>> = transaction {
+        val started = System.nanoTime()
         requireWritable()
         val current = stream(stream) ?: StreamData(stream)
-        if (expected != null && expected != current.revision) throw ConcurrencyException(stream, expected)
+        if (expected != null && expected != current.revision) {
+            instrumentation.conflicted(stream)
+            throw ConcurrencyException(stream, expected)
+        }
         val stored = store(events, current.revision.version)
         if (stored.isNotEmpty()) {
             put(current.copy(events = current.events + stored))
             schedule(stream)
+            instrumentation.appended(stream, stored.size, Duration.ofNanos(System.nanoTime() - started))
         }
-        stored.map { it.toRecorded(stream) }
+        stored.mapNotNull { it.toRecorded(stream) }
     }
 
     override fun read(stream: StreamId, afterVersion: Long, toVersion: Long): StreamSlice = transaction {
         val current = stream(stream) ?: return@transaction StreamSlice(Revision.NONE, emptyList())
         val events = current.events.filter { it.version > afterVersion && it.version <= toVersion }
-        StreamSlice(current.revision, events.map { it.toRecorded(stream) })
+        StreamSlice(current.revision, events.mapNotNull { it.toRecorded(stream) })
     }
 
     // Compared as text, because PostgreSQL orders UUIDs like that and unlike UUID.compareTo.
@@ -114,7 +126,7 @@ class InMemoryEventStore(
         }
         val replacement = StreamData(
             stream,
-            store(transform(current.events.map { it.toRecorded(stream) }), afterVersion = 0),
+            store(transform(current.events.mapNotNull { it.toRecorded(stream) }), afterVersion = 0),
             current.revision.generation + 1,
         )
         put(replacement)
@@ -133,6 +145,24 @@ class InMemoryEventStore(
             put(current.copy(snapshot = snapshot))
         }
     }
+
+    override fun storedEventTypes(): List<StoredEventType> = transaction {
+        data.streams.values.flatMap { it.events }.map { StoredEventType(it.event.type, it.event.schemaVersion) }
+            .distinct().sortedWith(compareBy({ it.name }, { it.schemaVersion }))
+    }
+
+    override fun hasCommand(stream: StreamId, commandId: String) = transaction {
+        stream(stream)?.events.orEmpty().any { it.metadata[EventMetadata.COMMAND_ID] == commandId }
+    }
+
+    override fun copiesOf(stream: StreamId): List<StreamId> = transaction {
+        data.streams.values.filter { copy ->
+            copy.events.any { it.metadata[EventMetadata.SOURCE_STREAM] == stream.toString() }
+        }.map { it.id }
+    }
+
+    /** This store does not keep replaced events in the first place. */
+    override fun purgeArchive(stream: StreamId) = 0
 
     override fun state(): StoreState = transaction { data.storeState }
 
@@ -170,6 +200,7 @@ class InMemoryEventStore(
                 handover -> ProjectionState.STANDBY
                 else -> ProjectionState.BUILDING
             },
+            paused = projection.options.startPaused,
             startPosition = if (handover) nextPosition() else null,
         )
         put(registered)
@@ -195,13 +226,17 @@ class InMemoryEventStore(
                 process(projection, registered, key.second)
                 true
             }
-        } catch (e: Exception) {
+        } catch (e: UnknownEventException) {
+            defer(projection, claimed ?: throw e, e)
+            return true
+        } catch (e: Throwable) {
             recordFailure(projection, claimed ?: throw e, e)
             return true
         }
     }
 
     private fun process(projection: Projection, registered: ProjectionData, id: StreamId) {
+        val started = System.nanoTime()
         val stream = stream(id)!!
         val key = projection.id to id
         val progress = data.progress[key]
@@ -211,17 +246,27 @@ class InMemoryEventStore(
         val batch = stream.events
             .filter { it.version > done && registered.handles(it.position) }
             .take(projection.options.batchSize)
-        if (batch.isNotEmpty()) projection.handle(id, batch.map { it.toRecorded(id) })
+        val events = batch.mapNotNull { it.toRecorded(id) }
+        if (events.isNotEmpty()) projection.handle(id, events)
         val updated = Progress(batch.lastOrNull()?.version ?: done, stream.generation)
         data = data.copy(progress = data.progress + (key to updated))
         if (batch.size == projection.options.batchSize) data = data.copy(queue = data.queue + (key to clock.instant()))
+        instrumentation.projected(projection.id, batch.size, Duration.ofNanos(System.nanoTime() - started))
     }
 
-    private fun recordFailure(projection: Projection, stream: StreamId, cause: Exception) = transaction {
+    private fun defer(projection: Projection, stream: StreamId, cause: UnknownEventException) = transaction {
+        val due = clock.instant() + projection.options.deferral
+        data = data.copy(queue = data.queue + ((projection.id to stream) to due))
+        log.warn("Projection {} leaves {} to a newer instance: {}", projection.id, stream, cause.message)
+    }
+
+    private fun recordFailure(projection: Projection, stream: StreamId, cause: Throwable) = transaction {
         val key = projection.id to stream
         val before = data.progress[key] ?: Progress(0, stream(stream)!!.generation)
         val attempts = before.failures + 1
-        data = data.copy(progress = data.progress + (key to before.copy(failures = attempts)))
+        val failed = before.copy(failures = attempts, failedAt = clock.instant(), error = cause.toString())
+        data = data.copy(progress = data.progress + (key to failed))
+        instrumentation.projectionFailed(projection.id, stream, cause)
         if (attempts >= projection.options.maxAttempts) {
             data = data.copy(queue = data.queue - key)
             log.error("Projection {} failed {} times on {}; parked", projection.id, attempts, stream, cause)
@@ -282,6 +327,64 @@ class InMemoryEventStore(
         failed.size
     }
 
+    override fun failures(id: ProjectionId, after: UUID?, limit: Int): List<ProjectionFailure> = transaction {
+        data.progress.filter { (key, progress) -> key.first == id && progress.failed }
+            .map { (key, progress) ->
+                ProjectionFailure(
+                    key.second, progress.version, progress.failures, progress.failedAt!!, progress.error!!,
+                    parked = key !in data.queue,
+                )
+            }
+            .filter { after == null || it.stream.id.toString() > after.toString() }
+            .sortedBy { it.stream.id.toString() }
+            .take(limit)
+    }
+
+    override fun retry(id: ProjectionId, stream: StreamId) = transaction {
+        requireFailed(id, stream)
+        enqueue(id, stream)
+    }
+
+    override fun skip(id: ProjectionId, stream: StreamId, toVersion: Long) = transaction {
+        val failed = requireFailed(id, stream)
+        require(toVersion > failed.version && toVersion <= stream(stream)!!.revision.version) {
+            "$stream has no unhandled event $toVersion"
+        }
+        val skipped = Progress(toVersion, stream(stream)!!.generation)
+        data = data.copy(progress = data.progress + ((id to stream) to skipped))
+        enqueue(id, stream)
+    }
+
+    override fun replay(id: ProjectionId, stream: StreamId) = transaction {
+        requireReplayable(id)
+        requireNotNull(stream(stream)) { "Stream $stream does not exist" }
+        restart(id, stream)
+    }
+
+    override fun replayAll(id: ProjectionId) = transaction {
+        val projection = requireReplayable(id)
+        data.streams.values.filter { projection.accepts(it.id) }.forEach { restart(id, it.id) }
+    }
+
+    private fun restart(id: ProjectionId, stream: StreamId) {
+        val key = id to stream
+        // A generation that no stream has makes the next run reset the stream first.
+        if (key in data.progress) data = data.copy(progress = data.progress + (key to Progress(0, generation = -1)))
+        enqueue(id, stream)
+    }
+
+    private fun enqueue(id: ProjectionId, stream: StreamId) {
+        data = data.copy(queue = data.queue + ((id to stream) to clock.instant()))
+    }
+
+    private fun requireFailed(id: ProjectionId, stream: StreamId) =
+        requireNotNull(data.progress[id to stream]?.takeIf { it.failed }) { "Projection $id has not failed on $stream" }
+
+    private fun requireReplayable(id: ProjectionId) = projection(id).also {
+        check(it.rollout == Rollout.REBUILD) { "Projection $id has side effects, which a replay would repeat" }
+        check(it.state != ProjectionState.RETIRED) { "Projection $id is retired" }
+    }
+
     override fun statuses(): List<ProjectionStatus> = transaction {
         data.projections.values.map { p ->
             ProjectionStatus(
@@ -292,6 +395,7 @@ class InMemoryEventStore(
                 backfilled = true,
                 pendingTasks = data.queue.keys.count { it.first == p.id }.toLong(),
                 failedStreams = data.progress.count { (key, value) -> key.first == p.id && value.failed }.toLong(),
+                oldestPendingAt = data.queue.filterKeys { it.first == p.id }.values.minOrNull(),
                 startPosition = p.startPosition,
                 endPosition = p.endPosition,
             )
@@ -348,11 +452,13 @@ class InMemoryEventStore(
             recordedAt = new.recordedAt ?: clock.instant(),
             metadata = new.metadata,
             event = eventTypes.serialize(new.event),
+            id = new.id,
         )
     }
 
-    private fun StoredEvent.toRecorded(stream: StreamId) =
-        RecordedEvent(stream, version, position, recordedAt, metadata, eventTypes.deserialize(event))
+    private fun StoredEvent.toRecorded(stream: StreamId) = eventTypes.deserialize(event)?.let {
+        RecordedEvent(stream, version, position, recordedAt, metadata, it, id)
+    }
 
     private data class Data(
         val streams: Map<UUID, StreamData> = emptyMap(),
@@ -378,6 +484,7 @@ class InMemoryEventStore(
         val recordedAt: Instant,
         val metadata: Map<String, String>,
         val event: SerializedEvent,
+        val id: UUID,
     )
 
     private data class ProjectionData(
@@ -396,7 +503,13 @@ class InMemoryEventStore(
             (startPosition == null || position >= startPosition) && (endPosition == null || position < endPosition)
     }
 
-    private data class Progress(val version: Long, val generation: Int, val failures: Int = 0) {
+    private data class Progress(
+        val version: Long,
+        val generation: Int,
+        val failures: Int = 0,
+        val failedAt: Instant? = null,
+        val error: String? = null,
+    ) {
         val failed get() = failures > 0
     }
 

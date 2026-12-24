@@ -7,7 +7,7 @@ import java.util.concurrent.atomic.AtomicInteger
 /** One PostgreSQL container per JVM. Tests stay apart by using their own table prefix. */
 object TestDatabase {
     // Durability is irrelevant here, and waiting for the disk is most of the time a test takes.
-    val container: PostgreSQLContainer = PostgreSQLContainer("postgres:15-alpine")
+    val container: PostgreSQLContainer = PostgreSQLContainer(System.getProperty("postgres.image", "postgres:15-alpine"))
         .withCommand("postgres", "-c", "fsync=off", "-c", "synchronous_commit=off", "-c", "max_connections=200")
         .also { it.start() }
 

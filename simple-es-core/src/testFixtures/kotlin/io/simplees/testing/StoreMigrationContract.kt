@@ -128,7 +128,8 @@ abstract class StoreMigrationContract {
                     try {
                         while (!finished.get()) {
                             try {
-                                accounts.handle(account, Deposit(1))
+                                // The second attempt is for the moment of the switch.
+                                accounts.handle(account, Deposit(1), attempts = 2)
                                 deposits[index]++
                             } catch (_: StoreSealedException) {
                                 Thread.sleep(5)
