@@ -91,6 +91,14 @@ class InMemoryEventStore(
         StreamSlice(current.revision, events.map { it.toRecorded(stream) })
     }
 
+    // Compared as text, because PostgreSQL orders UUIDs like that and unlike UUID.compareTo.
+    override fun streams(aggregateType: String, after: UUID?, limit: Int): List<StreamId> = transaction {
+        data.streams.values.map { it.id }
+            .filter { it.aggregateType == aggregateType && (after == null || it.id.toString() > after.toString()) }
+            .sortedBy { it.id.toString() }
+            .take(limit)
+    }
+
     override fun replaceStream(
         stream: StreamId,
         transform: (List<RecordedEvent<Any>>) -> List<NewEvent<Any>>,

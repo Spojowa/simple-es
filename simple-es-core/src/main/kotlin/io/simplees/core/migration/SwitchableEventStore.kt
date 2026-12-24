@@ -11,6 +11,7 @@ import io.simplees.core.store.EventStore
 import io.simplees.core.store.SealableEventStore
 import io.simplees.core.store.Snapshot
 import io.simplees.core.store.StoreState
+import java.util.UUID
 
 /**
  * Uses [old] until its migration has completed and [new] from then on, in every application instance.
@@ -48,6 +49,8 @@ class SwitchableEventStore(private val old: SealableEventStore, private val new:
         val slice = store.read(stream, afterVersion, toVersion)
         return slice.copy(revision = slice.revision.copy(epoch = epochOf(store)))
     }
+
+    override fun streams(aggregateType: String, after: UUID?, limit: Int) = current().streams(aggregateType, after, limit)
 
     override fun replaceStream(
         stream: StreamId,

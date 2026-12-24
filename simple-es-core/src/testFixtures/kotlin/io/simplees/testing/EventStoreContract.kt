@@ -169,6 +169,20 @@ abstract class EventStoreContract {
     }
 
     @Test
+    fun `lists the streams of an aggregate type in pages`() {
+        val ids = List(25) { UUID.randomUUID() }
+        ids.forEach { accounts.handle(it, OpenAccount("owner")) }
+        AggregateRepository(Course, store).handle(id, CreateCourse("Kotlin", 1))
+
+        val pages = generateSequence(store.streams("account", limit = 10)) { page ->
+            store.streams("account", after = page.last().id, limit = 10).takeIf { it.isNotEmpty() }
+        }.toList()
+
+        assertThat(pages.map { it.size }).containsExactly(10, 10, 5)
+        assertThat(pages.flatten().map { it.id }).containsExactlyInAnyOrderElementsOf(ids)
+    }
+
+    @Test
     fun `replaces the history of a stream`() {
         val withSnapshots = AggregateRepository(Account, store, Snapshotting.every(2))
         withSnapshots.handle(id, OpenAccount("Ada"))
