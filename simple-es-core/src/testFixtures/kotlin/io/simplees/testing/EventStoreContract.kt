@@ -169,6 +169,16 @@ abstract class EventStoreContract {
     }
 
     @Test
+    fun `an unreadable snapshot is ignored`() {
+        val withSnapshots = AggregateRepository(Account, store, Snapshotting.every(2))
+        withSnapshots.handle(id, OpenAccount("Ada"))
+        withSnapshots.handle(id, Deposit(7))
+        store.saveSnapshot(stream, Snapshot(Revision(2), 1, """{"owner":"Ada","balance":"seven"}"""))
+
+        assertThat(withSnapshots.load(id).state).isEqualTo(AccountState("Ada", 7))
+    }
+
+    @Test
     fun `lists the streams of an aggregate type in pages`() {
         val ids = List(25) { UUID.randomUUID() }
         ids.forEach { accounts.handle(it, OpenAccount("owner")) }

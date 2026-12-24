@@ -197,8 +197,7 @@ class PostgresEventStore(
         check(it != StoreState.ACTIVE) { "Seal the store first" }
     }
 
-    private fun changeState(target: StoreState, validate: (StoreState) -> Unit): Unit = transaction {
-        db.lock(Database.WRITERS)
+    private fun changeState(target: StoreState, validate: (StoreState) -> Unit): Unit = db.withoutWriters {
         validate(state())
         db.statement("UPDATE {store_state} SET state = :state").param("state", target.name).update()
     }

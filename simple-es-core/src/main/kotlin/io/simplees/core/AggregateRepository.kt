@@ -2,6 +2,8 @@ package io.simplees.core
 
 import io.simplees.core.store.EventStore
 import io.simplees.core.store.Snapshot
+import org.slf4j.LoggerFactory
+import tools.jackson.core.JacksonException
 import tools.jackson.databind.json.JsonMapper
 import java.util.UUID
 import kotlin.reflect.KClass
@@ -40,6 +42,8 @@ class AggregateRepository<C : Any, S : Any, E : Any>(
     private val store: EventStore,
     private val snapshotting: Snapshotting<S>? = null,
 ) {
+    private val log = LoggerFactory.getLogger(javaClass)
+
     fun streamId(id: UUID) = StreamId(aggregate.name, id)
 
     fun load(id: UUID): Loaded<S> = load(id, Long.MAX_VALUE)
@@ -101,11 +105,18 @@ class AggregateRepository<C : Any, S : Any, E : Any>(
             val slice = store.read(stream, snapshot.revision.version, toVersion)
             // The history may have been replaced after the snapshot was read.
             if (slice.revision.copy(version = 0) == snapshot.revision.copy(version = 0)) {
-                val state = snapshotting!!.mapper.readValue(snapshot.payload, snapshotting.stateClass.java)
-                return fold(id, state, slice)
+                val state = readState(stream, snapshot)
+                if (state != null) return fold(id, state, slice)
             }
         }
         return fold(id, aggregate.initialState, store.read(stream, toVersion = toVersion))
+    }
+
+    private fun readState(stream: StreamId, snapshot: Snapshot): S? = try {
+        snapshotting!!.mapper.readValue(snapshot.payload, snapshotting.stateClass.java)
+    } catch (e: JacksonException) {
+        log.warn("Ignoring an unreadable snapshot of {}; was its schemaVersion not increased?", stream, e)
+        null
     }
 
     private fun usableSnapshot(stream: StreamId, toVersion: Long): Snapshot? {

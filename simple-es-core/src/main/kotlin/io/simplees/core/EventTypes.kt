@@ -10,7 +10,13 @@ typealias Upcaster = (ObjectNode) -> ObjectNode
 
 data class SerializedEvent(val type: String, val schemaVersion: Int, val payload: String)
 
-class EventTypeException(message: String) : RuntimeException(message)
+open class EventTypeException(message: String) : RuntimeException(message)
+
+/**
+ * A stored event that this application does not know, usually because a newer version of it is being deployed.
+ * Projections leave such events to other instances instead of counting a failure.
+ */
+class UnknownEventException(message: String) : EventTypeException(message)
 
 /**
  * Maps event classes to stable stored names and upgrades old JSON when it is read.
@@ -47,9 +53,9 @@ class EventTypes private constructor(
 
     fun deserialize(stored: SerializedEvent): Any {
         val definition = byName[stored.type]
-            ?: throw EventTypeException("Event type '${stored.type}' is not registered")
+            ?: throw UnknownEventException("Event type '${stored.type}' is not registered")
         if (stored.schemaVersion > definition.schemaVersion) {
-            throw EventTypeException(
+            throw UnknownEventException(
                 "Event '${stored.type}' has schema version ${stored.schemaVersion}, " +
                     "but this application only knows version ${definition.schemaVersion}",
             )

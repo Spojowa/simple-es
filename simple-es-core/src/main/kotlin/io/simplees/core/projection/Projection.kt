@@ -54,6 +54,9 @@ data class ProjectionOptions(
         require(maxAttempts > 0) { "maxAttempts must be positive" }
     }
 
+    /** Delay before another attempt at an event this application does not know. */
+    val deferral: Duration get() = maxOf(initialBackoff, Duration.ofSeconds(1))
+
     /** Delay before the retry that follows failure number [attempt], doubling each time. */
     fun backoff(attempt: Int): Duration {
         val factor = 1L shl (attempt - 1).coerceIn(0, 20)

@@ -4,6 +4,7 @@ import io.simplees.core.AggregateRepository
 import io.simplees.core.NewEvent
 import io.simplees.core.RecordedEvent
 import io.simplees.core.StreamId
+import io.simplees.core.UnknownEventException
 import io.simplees.core.process.CommandGateway
 import io.simplees.core.process.ProcessManagerProjection
 import io.simplees.core.projection.Projection
@@ -122,6 +123,54 @@ abstract class ProjectionContract {
 
         assertThat(projection.balances).isEqualTo(mapOf(ada to 10L, grace to 20L))
         assertThat(store.projections.status(projection.id)!!.failedStreams).isZero()
+    }
+
+    @Test
+    fun `an event this application does not know is left to a newer one`() {
+        val options = ProjectionOptions(maxAttempts = 1, initialBackoff = Duration.ZERO)
+        val outdated = BalanceProjection(options = options) { _, _ -> throw UnknownEventException("from the future") }
+        open(ada, 10)
+        runner(outdated).runUntilIdle()
+
+        val status = store.projections.status(outdated.id)!!
+        assertThat(status.failedStreams).isZero()
+        assertThat(status.pendingTasks).isPositive()
+
+        val current = BalanceProjection()
+        await("the newer instance has handled it") {
+            runner(current).runUntilIdle()
+            current.balances[ada] == 10L
+        }
+    }
+
+    @Test
+    fun `an Error counts as a failure and does not stop the projection`() {
+        val projection = BalanceProjection(options = ProjectionOptions(maxAttempts = 1)) { id, _ ->
+            if (id == ada) throw NoClassDefFoundError("injected")
+        }
+        runner(projection, poll = Duration.ofMillis(20)).use {
+            it.start()
+            repeat(3) { accounts.handle(ada, if (accounts.load(ada).exists) Deposit(1) else OpenAccount("Ada")) }
+            await("the failure is recorded") { store.projections.status(projection.id)!!.failedStreams == 1L }
+            open(grace, 5)
+            await("others are still handled") { projection.balances[grace] == 5L }
+        }
+    }
+
+    @Test
+    fun `a retired projection that is still in the code stays off without disturbing the application`() {
+        val v1 = BalanceProjection(1)
+        val v2 = BalanceProjection(2)
+        runner(v1, v2).runUntilIdle()
+        store.projections.retire(v1.id)
+
+        runner(v1, v2, poll = Duration.ofMillis(20)).use {
+            it.start()
+            open(ada, 5)
+            await("the live version works") { v2.balances[ada] == 5L }
+        }
+        assertThat(v1.balances).isEmpty()
+        assertThat(state(v1)).isEqualTo(ProjectionState.RETIRED)
     }
 
     @Test

@@ -43,7 +43,12 @@ interface ProjectionStore {
     /** Makes the projection known, so that every append from now on schedules it. Safe to call repeatedly. */
     fun register(projection: Projection)
 
-    /** Processes one queued stream. Returns false when there was nothing to do. Failures are recorded for retry. */
+    /**
+     * Processes one queued stream. Returns false when there was nothing to do. Failures are recorded for retry.
+     *
+     * An [io.simplees.core.UnknownEventException] is not a failure: the stream stays queued for an instance that
+     * knows the event.
+     */
     fun processNext(projection: Projection): Boolean
 
     /** Queues the next batch of existing streams. Returns false when there was nothing to queue. */

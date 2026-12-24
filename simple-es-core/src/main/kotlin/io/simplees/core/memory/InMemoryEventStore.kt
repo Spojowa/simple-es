@@ -8,6 +8,7 @@ import io.simplees.core.Revision
 import io.simplees.core.SerializedEvent
 import io.simplees.core.StreamId
 import io.simplees.core.StreamSlice
+import io.simplees.core.UnknownEventException
 import io.simplees.core.projection.Projection
 import io.simplees.core.projection.ProjectionId
 import io.simplees.core.projection.ProjectionState
@@ -195,7 +196,10 @@ class InMemoryEventStore(
                 process(projection, registered, key.second)
                 true
             }
-        } catch (e: Exception) {
+        } catch (e: UnknownEventException) {
+            defer(projection, claimed ?: throw e, e)
+            return true
+        } catch (e: Throwable) {
             recordFailure(projection, claimed ?: throw e, e)
             return true
         }
@@ -217,7 +221,13 @@ class InMemoryEventStore(
         if (batch.size == projection.options.batchSize) data = data.copy(queue = data.queue + (key to clock.instant()))
     }
 
-    private fun recordFailure(projection: Projection, stream: StreamId, cause: Exception) = transaction {
+    private fun defer(projection: Projection, stream: StreamId, cause: UnknownEventException) = transaction {
+        val due = clock.instant() + projection.options.deferral
+        data = data.copy(queue = data.queue + ((projection.id to stream) to due))
+        log.warn("Projection {} leaves {} to a newer instance: {}", projection.id, stream, cause.message)
+    }
+
+    private fun recordFailure(projection: Projection, stream: StreamId, cause: Throwable) = transaction {
         val key = projection.id to stream
         val before = data.progress[key] ?: Progress(0, stream(stream)!!.generation)
         val attempts = before.failures + 1

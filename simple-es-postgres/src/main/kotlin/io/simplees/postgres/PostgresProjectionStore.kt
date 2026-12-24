@@ -3,6 +3,7 @@ package io.simplees.postgres
 import io.simplees.core.EventTypes
 import io.simplees.core.RecordedEvent
 import io.simplees.core.StreamId
+import io.simplees.core.UnknownEventException
 import io.simplees.core.defaultJsonMapper
 import io.simplees.core.projection.Projection
 import io.simplees.core.projection.ProjectionId
@@ -14,6 +15,7 @@ import org.slf4j.LoggerFactory
 import org.springframework.transaction.PlatformTransactionManager
 import tools.jackson.module.kotlin.readValue
 import java.sql.ResultSet
+import java.time.Duration
 import java.time.OffsetDateTime
 import java.util.UUID
 import javax.sql.DataSource
@@ -36,11 +38,9 @@ class PostgresProjectionStore(
 
     override fun register(projection: Projection) {
         if (find(projection.id)?.also { it.requireSameAs(projection) } != null) return
-        db.transaction {
-            lockName(projection.id.name)
-            // Writers that started earlier do not know this projection. Once they are done, backfill sees their events.
-            db.lock(Database.WRITERS)
-            if (find(projection.id)?.also { it.requireSameAs(projection) } != null) return@transaction
+        // Writers that started earlier do not know this projection. Once they are done, backfill sees their events.
+        db.withoutWriters(before = { lockName(projection.id.name) }) {
+            if (find(projection.id)?.also { it.requireSameAs(projection) } != null) return@withoutWriters
 
             val handover = projection.options.rollout == Rollout.HANDOVER
             val state = when {
@@ -75,7 +75,10 @@ class PostgresProjectionStore(
                 process(projection, registered, claim)
                 true
             }
-        } catch (e: Exception) {
+        } catch (e: UnknownEventException) {
+            defer(projection, claimed ?: throw e, e)
+            return true
+        } catch (e: Throwable) {
             recordFailure(projection, claimed ?: throw e, e)
             return true
         }
@@ -171,7 +174,22 @@ class PostgresProjectionStore(
         return Batch(stream, generation, events)
     }
 
-    private fun recordFailure(projection: Projection, claim: Claim, cause: Exception) = db.transaction {
+    private fun defer(projection: Projection, claim: Claim, cause: UnknownEventException) {
+        db.transaction { postpone(claim, projection.options.deferral) }
+        log.warn("Projection {} leaves stream {} to a newer instance: {}", projection.id, claim.streamId, cause.message)
+    }
+
+    private fun postpone(claim: Claim, delay: Duration) {
+        db.statement(
+            """
+            UPDATE {projection_queue}
+               SET available_at = clock_timestamp() + :millis * interval '1 millisecond'
+             WHERE task_id IN (:tasks)
+            """,
+        ).param("millis", delay.toMillis()).param("tasks", claim.taskIds).update()
+    }
+
+    private fun recordFailure(projection: Projection, claim: Claim, cause: Throwable) = db.transaction {
         lockStream(claim.projectionKey, claim.streamId)
         val attempts = db.statement(
             """
@@ -196,13 +214,7 @@ class PostgresProjectionStore(
             log.error("{} {} times; parked until its next event or a manual retry", description, attempts, cause)
         } else {
             val delay = projection.options.backoff(attempts)
-            db.statement(
-                """
-                UPDATE {projection_queue}
-                   SET available_at = clock_timestamp() + :millis * interval '1 millisecond'
-                 WHERE task_id IN (:tasks)
-                """,
-            ).param("millis", delay.toMillis()).param("tasks", claim.taskIds).update()
+            postpone(claim, delay)
             log.warn("{}; retrying in {}", description, delay, cause)
         }
     }
@@ -312,12 +324,15 @@ class PostgresProjectionStore(
         marker
     }
 
-    override fun retire(id: ProjectionId): Unit = db.transaction {
-        lockName(id.name)
+    override fun retire(id: ProjectionId): Unit = db.withoutWriters(
+        before = {
+            lockName(id.name)
+            // Before the writers: a running handler may still have to write, and must not find us in its way.
+            db.lock("projection:${require(id).key}")
+        },
+    ) {
         val projection = require(id)
         check(projection.state != ProjectionState.LIVE) { "Projection $id is live; promote another version first" }
-        db.lock(Database.WRITERS)
-        db.lock("projection:${projection.key}")
         setState(projection, ProjectionState.RETIRED)
         for (table in listOf("{projection_queue}", "{projection_progress}")) {
             db.statement("DELETE FROM $table WHERE projection_id = :key").param("key", projection.key).update()
