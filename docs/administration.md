@@ -16,7 +16,7 @@ An optional web page for looking into the event store and for operating projecti
 Nothing is served without the dependency *and* the property:
 
 ```kotlin
-implementation("io.simplees:simple-es-admin:0.1.0-SNAPSHOT")
+implementation("io.github.spojowa:simple-es-admin:<version>")
 ```
 
 ```yaml

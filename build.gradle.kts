@@ -8,6 +8,19 @@ plugins {
     alias(libs.plugins.spring.boot) apply false
 }
 
+// A Maven repository to unzip, attached to every release on GitHub.
+val releaseRepository = layout.buildDirectory.dir("release")
+val cleanRelease = tasks.register<Delete>("cleanRelease") { delete(releaseRepository) }
+val releaseZip = tasks.register<Zip>("releaseZip") {
+    description = "Packs the published modules as a Maven repository"
+    group = "publishing"
+    from(releaseRepository)
+    from("LICENSE")
+    archiveBaseName = "simple-es"
+    archiveVersion = provider { version.toString() }
+    destinationDirectory = layout.buildDirectory.dir("distributions")
+}
+
 // The published modules. The examples are set up in examples/build.gradle.kts.
 configure(subprojects.filter { it.name.startsWith("simple-es-") }) {
     apply(plugin = "org.jetbrains.kotlin.jvm")
@@ -34,6 +47,9 @@ configure(subprojects.filter { it.name.startsWith("simple-es-") }) {
     }
     tasks.withType<JavaCompile>().configureEach {
         options.release.set(17)
+    }
+    tasks.withType<Jar>().configureEach {
+        from(rootProject.file("LICENSE")) { into("META-INF") }
     }
 
     dependencies {
@@ -65,6 +81,34 @@ configure(subprojects.filter { it.name.startsWith("simple-es-") }) {
         publications.create<MavenPublication>("maven") {
             from(javaComponent)
             versionMapping { allVariants { fromResolutionResult() } }
+            pom {
+                name = project.name
+                description = provider { project.description }
+                url = "https://github.com/Spojowa/simple-es"
+                licenses {
+                    license {
+                        name = "MIT"
+                        url = "https://opensource.org/license/mit"
+                    }
+                }
+                developers {
+                    developer {
+                        id = "Spojowa"
+                        name = "Michal Poroslo"
+                    }
+                }
+                scm {
+                    url = "https://github.com/Spojowa/simple-es"
+                    connection = "scm:git:https://github.com/Spojowa/simple-es.git"
+                }
+            }
+        }
+        repositories.maven {
+            name = "release"
+            url = uri(releaseRepository)
         }
     }
+    val publishRelease = tasks.named("publishAllPublicationsToReleaseRepository")
+    tasks.withType<PublishToMavenRepository>().configureEach { dependsOn(cleanRelease) }
+    releaseZip.configure { dependsOn(publishRelease) }
 }

@@ -14,6 +14,25 @@ Needs Java 17 or later. Tested with PostgreSQL 15, 18 and 19.
 
 [examples](examples) holds small applications to run, including projection rollouts and event migrations.
 
+## Installation
+
+Download `simple-es-<version>.zip` from the [releases](https://github.com/Spojowa/simple-es/releases) and unzip it into your
+project, for example into `libs/simple-es`. It is a small Maven repository:
+
+```kotlin
+repositories {
+    mavenCentral()
+    maven(uri("libs/simple-es")) {
+        content { includeGroup("io.github.spojowa") }
+    }
+}
+
+dependencies {
+    implementation("io.github.spojowa:simple-es-spring-boot-starter:<version>")
+    testImplementation("io.github.spojowa:simple-es-test:<version>")
+}
+```
+
 ## Getting started
 
 An aggregate is two pure functions: `decide` turns a command into events, `evolve` applies an event to the state.
@@ -92,11 +111,27 @@ See the [changelog](CHANGELOG.md) for what may change between versions.
 ./gradlew build
 ```
 
-Needs a JDK 27, Node.js 22 or newer for the administration interface, and a running Docker for Testcontainers. The published library still runs on Java 17. `./gradlew publishToMavenLocal` makes the library available to
-other local projects.
+Needs a JDK 27, Node.js 22 or newer for the administration interface, and a running Docker for Testcontainers. The
+published library still runs on Java 17. `./gradlew publishToMavenLocal` makes the library available to other local
+projects.
 
 To run the tests on another version of PostgreSQL, add for example `-PpostgresVersion=18`.
 
 Races are tested without relying on luck. [Interleaving.kt](simple-es-postgres/src/test/kotlin/io/simplees/postgres/Interleaving.kt)
 wraps the `DataSource` and stops one operation before each of its SQL statements in turn while a second one runs, then
 checks what must hold whoever wins.
+
+### Releasing
+
+1. In [CHANGELOG.md](CHANGELOG.md), rename "Unreleased" to the version, for example `## 0.1.0`, and merge that into `main`.
+2. Tag that commit and push the tag: `git tag v0.1.0 && git push origin v0.1.0`.
+
+GitHub runs all tests again and then creates the release with the zip file. A version with a suffix, such as `0.1.0-rc.1`,
+becomes a pre-release.
+
+## Licence
+
+[MIT](LICENSE). The dependencies have licences of their own. Most are Apache 2.0 or similar, but Liquibase 5, which
+`simple-es-postgres` uses to create its tables, is under the
+[Functional Source License](https://github.com/liquibase/liquibase/blob/main/LICENSE.txt): it forbids using Liquibase in a
+commercial product that competes with it, and each version becomes Apache 2.0 after two years.

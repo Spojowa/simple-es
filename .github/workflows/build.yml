@@ -1,0 +1,76 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  workflow_call: # The release runs the same checks.
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 27
+          cache: gradle
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: simple-es-admin/ui/package-lock.json
+      - run: ./gradlew build releaseZip --continue
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: test-reports
+          path: "**/build/reports/tests/"
+
+  postgres:
+    name: PostgreSQL ${{ matrix.version }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        version: [18, 19]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 27
+          cache: gradle
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: simple-es-admin/ui/package-lock.json
+      - run: >
+          ./gradlew :simple-es-postgres:test :simple-es-spring-boot-starter:test :simple-es-admin:test
+          -PpostgresVersion=${{ matrix.version }} --continue
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: test-reports-postgres-${{ matrix.version }}
+          path: "**/build/reports/tests/"
+
+  # The only check that main requires, so that the jobs above can change without touching the settings on GitHub.
+  passed:
+    name: CI passed
+    needs: [build, postgres]
+    if: always() # A skipped job would count as passed.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: test "$RESULTS" = "success success"
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}

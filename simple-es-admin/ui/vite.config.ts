@@ -4,6 +4,8 @@ import { defineConfig } from 'vitest/config';
 
 // Hash routes and relative assets let the application serve the interface under any path.
 export default defineConfig({
+	// The page contains code of others, whose licences ask to be passed on.
+	build: { license: { fileName: 'third-party-licenses.md' } },
 	plugins: [
 		sveltekit({
 			adapter: adapter(),
