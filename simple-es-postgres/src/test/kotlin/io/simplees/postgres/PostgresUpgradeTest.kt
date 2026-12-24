@@ -5,6 +5,7 @@ import io.simplees.core.projection.ProjectionRunner
 import io.simplees.samples.Account
 import io.simplees.samples.BalanceProjection
 import io.simplees.samples.Deposit
+import io.simplees.samples.OpenAccount
 import io.simplees.testing.TestDatabase
 import liquibase.Contexts
 import liquibase.LabelExpression
@@ -15,8 +16,11 @@ import liquibase.resource.ClassLoaderResourceAccessor
 import org.assertj.core.api.Assertions.assertThat
 import org.assertj.core.api.Assertions.assertThatThrownBy
 import org.junit.jupiter.api.Test
+import org.springframework.dao.DuplicateKeyException
 import org.springframework.jdbc.core.JdbcTemplate
+import java.nio.file.Path
 import java.util.UUID
+import kotlin.io.path.readText
 
 /** Databases created by an earlier version of the library. */
 class PostgresUpgradeTest {
@@ -66,5 +70,27 @@ class PostgresUpgradeTest {
         val store = postgresStore(schema)
         ProjectionRunner(store.events, store.projections, listOf(balances)).runUntilIdle()
         assertThat(balances.balances).isEqualTo(mapOf(id to 16L))
+    }
+
+    @Test
+    fun `the runbook restores sequences that logical replication leaves behind`() {
+        schema.migrate(dataSource)
+        val store = postgresStore(schema)
+        val accounts = AggregateRepository(Account, store.events)
+        val id = UUID.randomUUID()
+        accounts.handle(id, OpenAccount("Ada"))
+        repeat(3) { accounts.handle(id, Deposit(1)) }
+        store.projections.register(BalanceProjection())
+        jdbc.execute("ALTER SEQUENCE ${p}position_seq RESTART")
+        jdbc.execute("ALTER TABLE ${p}projection ALTER projection_id RESTART")
+        assertThatThrownBy { accounts.handle(id, Deposit(1)) }.isInstanceOf(DuplicateKeyException::class.java)
+
+        val runbook = Path.of("../docs/runbooks.md").readText()
+        val sql = runbook.substringAfter("PostgresUpgradeTest runs this block. -->").substringAfter("```sql").substringBefore("```")
+        jdbc.execute(sql.replace("es_", p))
+
+        accounts.handle(id, Deposit(1))
+        store.projections.register(BalanceProjection(2))
+        assertThat(accounts.load(id).state.balance).isEqualTo(4)
     }
 }
