@@ -41,7 +41,7 @@ curl -s localhost:8080/transfers -H 'content-type: application/json' -d '{"from"
 | `GET /accounts/{id}` | One account, computed from its events |
 | `GET /accounts/{id}?version=2` | The same account after its second event |
 | `GET /accounts/{id}/history` | Its events |
-| `POST /accounts/{id}/withdrawals` | Refused with status 422 if the balance is too low |
+| `POST /accounts/{id}/withdrawals` | Refused with status 422 if the balance is too low, or 409 if the account changed meanwhile |
 | `GET /transfers/{id}` | Whether the transfer has completed, or why it failed |
 | `GET /projections` | State of the projections, including pending and failed work |
 

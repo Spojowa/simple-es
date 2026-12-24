@@ -53,13 +53,15 @@ class AggregateRepository<C : Any, S : Any, E : Any>(
     /**
      * Executes [command] and stores the resulting events.
      *
-     * When another writer wins, the command is decided again on fresh state, up to [attempts] times in total.
+     * When another writer changes the aggregate in the meantime, nothing is stored and this throws
+     * [ConcurrencyException]. Pass more [attempts] to have the command decided again on the new state instead, which
+     * suits commands that do not depend on what the caller has seen before.
      */
     fun handle(
         id: UUID,
         command: C,
         metadata: Map<String, String> = emptyMap(),
-        attempts: Int = 3,
+        attempts: Int = 1,
     ): Loaded<S> {
         require(attempts > 0) { "attempts must be positive" }
         repeat(attempts - 1) {

@@ -67,8 +67,20 @@ accounts.handle(id, OpenAccount("Ada"))
 val balance = accounts.load(id).state.balance
 ```
 
-Commands join a surrounding `@Transactional`. If another writer changed the aggregate first, the command is decided
-again on fresh state, three times by default.
+Commands join a surrounding `@Transactional`.
+
+### Concurrent changes
+
+Concurrency is optimistic. A command is stored only if the aggregate is still at the revision the decision was based on.
+Otherwise nothing is stored and `handle` throws `ConcurrencyException`. The caller decides what to do then: tell the user,
+or have the command decided again on the new state:
+
+```kotlin
+accounts.handle(id, Deposit(100), attempts = 3)
+```
+
+A transaction that changes several aggregates can also deadlock with another one that changes them in a different order.
+PostgreSQL then cancels one of them, which Spring reports as a `PessimisticLockingFailureException`.
 
 | Property | Default | |
 |---|---|---|
@@ -164,6 +176,10 @@ runner.runUntilIdle()
 ```
 
 It passes the same contract tests as the PostgreSQL store.
+
+Races are tested without relying on luck. [Interleaving.kt](simple-es-postgres/src/test/kotlin/io/simplees/postgres/Interleaving.kt)
+wraps the `DataSource` and stops one operation before each of its SQL statements in turn while a second one runs, then
+checks what must hold whoever wins.
 
 ## Building
 

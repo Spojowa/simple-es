@@ -25,7 +25,7 @@ class CommandGateway(repositories: List<AggregateRepository<*, *, *>>) {
         @Suppress("UNCHECKED_CAST") // Aggregate names are unique, so the repository accepts this command type.
         val repository = byName[dispatch.aggregate.name] as AggregateRepository<C, *, *>?
             ?: error("No repository for aggregate '${dispatch.aggregate.name}'")
-        repository.handle(dispatch.id, dispatch.command, metadata, attempts = 1)
+        repository.handle(dispatch.id, dispatch.command, metadata)
     }
 }
 

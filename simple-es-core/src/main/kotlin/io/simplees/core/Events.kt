@@ -48,6 +48,6 @@ data class RecordedEvent<out E : Any>(
 /** Events of one stream together with the stream's current [revision]. */
 data class StreamSlice(val revision: Revision, val events: List<RecordedEvent<Any>>)
 
-/** Another writer changed the stream first. Reload and try again. */
+/** Another writer changed the stream first, so nothing was stored. The caller decides whether to try again. */
 class ConcurrencyException(val stream: StreamId, expected: Revision?) :
     RuntimeException("Stream $stream is no longer at expected revision $expected")
