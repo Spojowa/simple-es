@@ -4,7 +4,7 @@
 
 First version.
 
-### Compatibility
+## Compatibility
 
 Until 1.0, a minor version may change the Kotlin API; this file says how to adapt. These promises hold from the first
 release on:

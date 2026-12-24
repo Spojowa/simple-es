@@ -34,5 +34,5 @@ together with the library. "Link Gradle Project" is not needed, and does not wor
 ## Which library version is used
 
 The examples use the library's sources from this repository, so a change to the library is picked up by the next run and
-nothing has to be published. In your own project, depend on `io.simplees:simple-es-spring-boot-starter`, or on
+nothing has to be published. In your own project, depend on `io.github.spojowa:simple-es-spring-boot-starter`, or on
 `simple-es-core` alone, with a version.

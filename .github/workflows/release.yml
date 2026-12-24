@@ -1,0 +1,44 @@
+name: Release
+
+# To release, name the version in CHANGELOG.md, then push a tag such as v0.1.0. See "Releasing" in the README.
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    uses: ./.github/workflows/build.yml
+
+  release:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v7
+      # No caches here: other workflow runs can write to them.
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 27
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          package-manager-cache: false
+      - name: Read the changelog
+        run: .github/changelog.sh "${TAG#v}" > "$RUNNER_TEMP/notes.md"
+      - run: ./gradlew releaseZip -Pversion="${TAG#v}"
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          options=()
+          if [[ "$TAG" == *-* ]]; then options+=(--prerelease); fi
+          gh release create "$TAG" "build/distributions/simple-es-${TAG#v}.zip" \
+            --verify-tag --title "${TAG#v}" --notes-file "$RUNNER_TEMP/notes.md" "${options[@]}"
