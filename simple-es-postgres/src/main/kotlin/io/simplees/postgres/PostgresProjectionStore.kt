@@ -134,7 +134,7 @@ class PostgresProjectionStore(
         if (replaced) projection.reset(batch.stream)
         if (batch.events.isNotEmpty()) projection.handle(batch.stream, batch.events)
 
-        val done = batch.events.lastOrNull()?.version ?: if (replaced) 0 else claim.progress?.version ?: 0
+        val done = batch.lastVersion ?: if (replaced) 0 else claim.progress?.version ?: 0
         db.statement(
             """
             INSERT INTO {projection_progress} (projection_id, stream_id, version, generation)
@@ -145,7 +145,7 @@ class PostgresProjectionStore(
             """,
         ).param("projection", claim.projectionKey).param("stream", claim.streamId)
             .param("version", done).param("generation", batch.generation).update()
-        if (batch.events.size == projection.options.batchSize) enqueueRest(claim)
+        if (batch.rows == projection.options.batchSize) enqueueRest(claim)
         instrumentation.projected(projection.id, batch.events.size, Duration.ofNanos(System.nanoTime() - started))
     }
 
@@ -154,6 +154,9 @@ class PostgresProjectionStore(
         var generation = 0
         lateinit var stream: StreamId
         val events = mutableListOf<RecordedEvent<Any>>()
+        // Counted apart from the events, which do not include retired ones.
+        var rows = 0
+        var lastVersion: Long? = null
         db.statement(
             """
             SELECT s.aggregate_type, s.generation, e.*
@@ -173,10 +176,12 @@ class PostgresProjectionStore(
                 stream = StreamId(rs.getString("aggregate_type"), claim.streamId)
                 generation = rs.getInt("generation")
                 if (rs.getObject("position") != null) {
-                    events += rs.toRecordedEvent(stream, eventTypes, metadataMapper::readValue)
+                    rows++
+                    lastVersion = rs.getLong("version")
+                    rs.toRecordedEvent(stream, eventTypes, metadataMapper::readValue)?.let { events += it }
                 }
             }
-        return Batch(stream, generation, events)
+        return Batch(stream, generation, events, rows, lastVersion)
     }
 
     private fun defer(projection: Projection, claim: Claim, cause: UnknownEventException) {
@@ -558,7 +563,13 @@ class PostgresProjectionStore(
         val taskIds get() = tasks.map { it.id }
     }
 
-    private data class Batch(val stream: StreamId, val generation: Int, val events: List<RecordedEvent<Any>>)
+    private class Batch(
+        val stream: StreamId,
+        val generation: Int,
+        val events: List<RecordedEvent<Any>>,
+        val rows: Int,
+        val lastVersion: Long?,
+    )
 
     private companion object {
         const val MAX_ERROR_LENGTH = 2000

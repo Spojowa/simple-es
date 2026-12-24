@@ -35,7 +35,22 @@ data class PostgresSchema(val schema: String? = null, val tablePrefix: String = 
         }.afterPropertiesSet()
     }
 
+    /**
+     * Fails unless the tables are there in the version this library needs. For applications that create and update
+     * them by other means than [migrate].
+     */
+    fun verify(dataSource: DataSource) {
+        val upToDate = JdbcTemplate(dataSource).queryForObject(
+            "SELECT count(*) FROM pg_attribute WHERE attrelid = to_regclass(?) AND attname = ? AND NOT attisdropped",
+            Int::class.java, "${tables}event", NEWEST_COLUMN,
+        ) == 1
+        check(upToDate) { "The tables '$tables*' are missing or outdated; apply $CHANGELOG before starting" }
+    }
+
     companion object {
+        /** Added to the event table by the last change set. */
+        private const val NEWEST_COLUMN = "event_id"
+
         /** Include this in your own change log, with `es.tables` and `es.prefix` set, instead of calling [migrate]. */
         const val CHANGELOG = "classpath:db/changelog/simple-es/changelog.sql"
 

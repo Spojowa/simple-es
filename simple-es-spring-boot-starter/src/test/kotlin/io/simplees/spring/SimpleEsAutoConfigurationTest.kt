@@ -2,6 +2,7 @@ package io.simplees.spring
 
 import io.micrometer.core.instrument.MeterRegistry
 import io.simplees.core.AggregateRepository
+import io.simplees.core.EventTypes
 import io.simplees.core.RecordedEvent
 import io.simplees.core.memory.InMemoryEventStore
 import io.simplees.core.projection.AggregateProjection
@@ -195,6 +196,23 @@ class SimpleEsAutoConfigurationTest {
                 endpoint.act("flaky@v1", ProjectionAction.PAUSE, null, null)
                 assertThat(endpoint.projections().single { it.id == "flaky@v1" }.paused).isTrue()
             }
+    }
+
+    @Test
+    fun `can refuse to start with events it does not know or with outdated tables`() {
+        val prefix = "simple-es.table-prefix=${TestDatabase.uniquePrefix()}"
+        context.withUserConfiguration(BankApplication::class.java).withPropertyValues(prefix)
+            .run { app -> app.getBean<Bank>().offerCourse("Kotlin") }
+        val smaller = context.withBean(EventTypes::class.java, { bankingEvents }).withPropertyValues(prefix)
+
+        smaller.run { app -> assertThat(app).hasNotFailed() }
+        smaller.withPropertyValues("simple-es.event-type-check=fail").run { app ->
+            assertThat(app).hasFailed()
+            assertThat(app.startupFailure).rootCause().hasMessageContaining("course-created")
+        }
+        context.withUserConfiguration(BankApplication::class.java)
+            .withPropertyValues("simple-es.table-prefix=${TestDatabase.uniquePrefix()}", "simple-es.migrate=false")
+            .run { app -> assertThat(app.startupFailure).rootCause().hasMessageContaining("missing or outdated") }
     }
 
     @Test

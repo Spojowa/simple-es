@@ -7,6 +7,20 @@ import java.math.BigDecimal
 import java.time.LocalDate
 
 class EventTypesTest {
+    @Test
+    fun `knows which stored events it cannot read`() {
+        data class A(val x: Int)
+        val types = eventTypes {
+            event<A>("a", schemaVersion = 2, aliases = setOf("old-a")) { upcast(1) { it } }
+            retired("gone")
+        }
+        val readable = listOf(StoredEventType("a", 1), StoredEventType("a", 2), StoredEventType("old-a", 1), StoredEventType("gone", 9))
+        val unreadable = listOf(StoredEventType("a", 3), StoredEventType("b", 1))
+
+        assertThat(types.unreadable(readable + unreadable)).isEqualTo(unreadable)
+        assertThat((types + eventTypes { }).deserialize(SerializedEvent("gone", 9, "{}"))).isNull()
+    }
+
     data class PricePaid(val amount: BigDecimal, val currency: String, val on: LocalDate? = null)
     data object ShopClosed
 

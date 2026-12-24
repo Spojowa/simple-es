@@ -8,6 +8,7 @@ import io.simplees.core.NewEvent
 import io.simplees.core.RecordedEvent
 import io.simplees.core.Revision
 import io.simplees.core.SerializedEvent
+import io.simplees.core.StoredEventType
 import io.simplees.core.StreamId
 import io.simplees.core.StreamSlice
 import io.simplees.core.UnknownEventException
@@ -93,13 +94,13 @@ class InMemoryEventStore(
             schedule(stream)
             instrumentation.appended(stream, stored.size, Duration.ofNanos(System.nanoTime() - started))
         }
-        stored.map { it.toRecorded(stream) }
+        stored.mapNotNull { it.toRecorded(stream) }
     }
 
     override fun read(stream: StreamId, afterVersion: Long, toVersion: Long): StreamSlice = transaction {
         val current = stream(stream) ?: return@transaction StreamSlice(Revision.NONE, emptyList())
         val events = current.events.filter { it.version > afterVersion && it.version <= toVersion }
-        StreamSlice(current.revision, events.map { it.toRecorded(stream) })
+        StreamSlice(current.revision, events.mapNotNull { it.toRecorded(stream) })
     }
 
     // Compared as text, because PostgreSQL orders UUIDs like that and unlike UUID.compareTo.
@@ -125,7 +126,7 @@ class InMemoryEventStore(
         }
         val replacement = StreamData(
             stream,
-            store(transform(current.events.map { it.toRecorded(stream) }), afterVersion = 0),
+            store(transform(current.events.mapNotNull { it.toRecorded(stream) }), afterVersion = 0),
             current.revision.generation + 1,
         )
         put(replacement)
@@ -143,6 +144,11 @@ class InMemoryEventStore(
         if (existing == null || existing.revision.version <= snapshot.revision.version) {
             put(current.copy(snapshot = snapshot))
         }
+    }
+
+    override fun storedEventTypes(): List<StoredEventType> = transaction {
+        data.streams.values.flatMap { it.events }.map { StoredEventType(it.event.type, it.event.schemaVersion) }
+            .distinct().sortedWith(compareBy({ it.name }, { it.schemaVersion }))
     }
 
     override fun hasCommand(stream: StreamId, commandId: String) = transaction {
@@ -239,7 +245,8 @@ class InMemoryEventStore(
         val batch = stream.events
             .filter { it.version > done && registered.handles(it.position) }
             .take(projection.options.batchSize)
-        if (batch.isNotEmpty()) projection.handle(id, batch.map { it.toRecorded(id) })
+        val events = batch.mapNotNull { it.toRecorded(id) }
+        if (events.isNotEmpty()) projection.handle(id, events)
         val updated = Progress(batch.lastOrNull()?.version ?: done, stream.generation)
         data = data.copy(progress = data.progress + (key to updated))
         if (batch.size == projection.options.batchSize) data = data.copy(queue = data.queue + (key to clock.instant()))
@@ -448,8 +455,9 @@ class InMemoryEventStore(
         )
     }
 
-    private fun StoredEvent.toRecorded(stream: StreamId) =
-        RecordedEvent(stream, version, position, recordedAt, metadata, eventTypes.deserialize(event), id)
+    private fun StoredEvent.toRecorded(stream: StreamId) = eventTypes.deserialize(event)?.let {
+        RecordedEvent(stream, version, position, recordedAt, metadata, it, id)
+    }
 
     private data class Data(
         val streams: Map<UUID, StreamData> = emptyMap(),

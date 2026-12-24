@@ -48,6 +48,8 @@ configure(subprojects.filter { it.name.startsWith("simple-es-") }) {
 
     tasks.withType<Test>().configureEach {
         useJUnitPlatform()
+        // Other versions: ./gradlew test -PpostgresVersion=18
+        providers.gradleProperty("postgresVersion").orNull?.let { systemProperty("postgres.image", "postgres:$it-alpine") }
         testLogging {
             events("failed", "skipped")
             exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL

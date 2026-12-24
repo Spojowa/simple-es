@@ -13,6 +13,7 @@ import liquibase.database.DatabaseFactory
 import liquibase.database.jvm.JdbcConnection
 import liquibase.resource.ClassLoaderResourceAccessor
 import org.assertj.core.api.Assertions.assertThat
+import org.assertj.core.api.Assertions.assertThatThrownBy
 import org.junit.jupiter.api.Test
 import org.springframework.jdbc.core.JdbcTemplate
 import java.util.UUID
@@ -51,6 +52,7 @@ class PostgresUpgradeTest {
         insertLikeTheOldVersion(id, 1, "account-opened", """{"owner":"Ada"}""")
         insertLikeTheOldVersion(id, 2, "money-deposited", """{"amount":10}""")
 
+        assertThatThrownBy { schema.verify(dataSource) }.hasMessageContaining("missing or outdated")
         schema.migrate(dataSource)
 
         val accounts = AggregateRepository(Account, postgresStore(schema).events)

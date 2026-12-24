@@ -3,12 +3,20 @@ package io.simplees.postgres
 import io.simplees.core.AggregateRepository
 import io.simplees.core.EventTypes
 import io.simplees.core.NewEvent
+import io.simplees.core.StoredEventType
 import io.simplees.core.StreamId
 import io.simplees.core.eventTypes
+import io.simplees.core.projection.ProjectionOptions
+import io.simplees.core.projection.ProjectionRunner
+import io.simplees.core.projection.caughtUp
 import io.simplees.samples.Account
+import io.simplees.samples.AccountOpened
+import io.simplees.samples.BalanceProjection
 import io.simplees.samples.Deposit
+import io.simplees.samples.MoneyDeposited
 import io.simplees.samples.OpenAccount
 import io.simplees.testing.TestDatabase
+import io.simplees.testing.TestStore
 import io.simplees.testing.sampleEvents
 import org.assertj.core.api.Assertions.assertThat
 import org.assertj.core.api.Assertions.assertThatThrownBy
@@ -48,6 +56,43 @@ class PostgresIntegrationTest {
         assertThat(new.read(stream).events.map { it.event })
             .containsExactly(AddressChanged("Main St 1", "Springfield"), AddressChanged("Side St 2", "Shelbyville"))
         assertThatThrownBy { old.read(stream) }.hasMessageContaining("only knows version 1")
+    }
+
+    @Test
+    fun `retired events are skipped by aggregates and projections`() {
+        val schema = newSchema()
+        val before = PostgresEventStore(
+            dataSource, sampleEvents + eventTypes { event<AddressChangedV1>("address-changed") }, schema,
+        )
+        val stream = StreamId("account", id)
+        val noise = List(5) { NewEvent(AddressChangedV1("somewhere")) }
+        before.append(stream, null, noise + NewEvent(AccountOpened("Ada")) + noise + NewEvent(MoneyDeposited(5)) + noise)
+
+        val types = sampleEvents + eventTypes { retired("address-changed") }
+        val after = TestStore(
+            PostgresEventStore(dataSource, types, schema), PostgresProjectionStore(dataSource, types, schema),
+        )
+        assertThat(before.storedEventTypes()).containsExactly(
+            StoredEventType("account-opened", 1), StoredEventType("address-changed", 1), StoredEventType("money-deposited", 1),
+        )
+        assertThat(sampleEvents.unreadable(before.storedEventTypes())).containsExactly(StoredEventType("address-changed", 1))
+        val balances = BalanceProjection(options = ProjectionOptions(batchSize = 2))
+        ProjectionRunner(after.events, after.projections, listOf(balances)).runUntilIdle()
+
+        assertThat(balances.balances).isEqualTo(mapOf(id to 5L))
+        assertThat(after.projections.statuses().single().caughtUp).isTrue()
+        assertThat(AggregateRepository(Account, after.events).handle(id, Deposit(1)).version).isEqualTo(18)
+    }
+
+    @Test
+    fun `missing and outdated tables are recognised`() {
+        val schema = PostgresSchema(tablePrefix = TestDatabase.uniquePrefix())
+        assertThatThrownBy { schema.verify(dataSource) }.hasMessageContaining("missing or outdated")
+        schema.migrate(dataSource)
+        schema.verify(dataSource)
+        PostgresSchema("bank", "c_").also { it.migrate(dataSource) }.verify(dataSource)
+        jdbc.execute("ALTER TABLE ${schema.tablePrefix}event DROP COLUMN event_id")
+        assertThatThrownBy { schema.verify(dataSource) }.hasMessageContaining("missing or outdated")
     }
 
     @Test

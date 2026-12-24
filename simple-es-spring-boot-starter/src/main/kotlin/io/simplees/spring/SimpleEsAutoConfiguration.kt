@@ -53,10 +53,17 @@ class SimpleEsAutoConfiguration {
         schema: PostgresSchema,
         transactionManager: PlatformTransactionManager,
         instrumentation: ObjectProvider<Instrumentation>,
-    ) = PostgresEventStore(
-        dataSource, eventTypes.combined(), schema, transactionManager,
-        instrumentation = instrumentation.getIfAvailable { Instrumentation.NONE },
-    )
+        properties: SimpleEsProperties,
+    ): PostgresEventStore {
+        if (!properties.migrate) schema.verify(dataSource)
+        val types = eventTypes.combined()
+        val store = PostgresEventStore(
+            dataSource, types, schema, transactionManager,
+            instrumentation = instrumentation.getIfAvailable { Instrumentation.NONE },
+        )
+        properties.eventTypeCheck.verify(types, store)
+        return store
+    }
 
     @Bean
     @ConditionalOnMissingBean(ProjectionStore::class)

@@ -3,6 +3,7 @@ package io.simplees.core.store
 import io.simplees.core.NewEvent
 import io.simplees.core.RecordedEvent
 import io.simplees.core.Revision
+import io.simplees.core.StoredEventType
 import io.simplees.core.StreamId
 import io.simplees.core.StreamSlice
 import java.util.UUID
@@ -47,6 +48,9 @@ interface EventStore {
 
     /** Saves [snapshot] unless a newer one exists. */
     fun saveSnapshot(stream: StreamId, snapshot: Snapshot)
+
+    /** Every kind of event in the store, for example to check that a new version of the application can read them. */
+    fun storedEventTypes(): List<StoredEventType>
 
     /** Whether [stream] has an event caused by the command [commandId]. */
     fun hasCommand(stream: StreamId, commandId: String): Boolean

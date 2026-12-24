@@ -8,6 +8,7 @@ import io.simplees.core.NewEvent
 import io.simplees.core.RecordedEvent
 import io.simplees.core.Revision
 import io.simplees.core.SerializedEvent
+import io.simplees.core.StoredEventType
 import io.simplees.core.StreamId
 import io.simplees.core.StreamSlice
 import io.simplees.core.defaultJsonMapper
@@ -93,7 +94,7 @@ class PostgresEventStore(
             .param("id", stream.id).param("type", stream.aggregateType)
             .query { rs: ResultSet ->
                 revision = Revision(rs.getLong("stream_version"), rs.getInt("generation"))
-                if (rs.getObject("position") != null) events += rs.toEvent(stream)
+                if (rs.getObject("position") != null) rs.toEvent(stream)?.let { events += it }
             }
         return StreamSlice(revision, events)
     }
@@ -193,6 +194,22 @@ class PostgresEventStore(
             .param("version", snapshot.revision.version).param("generation", snapshot.revision.generation)
             .param("schemaVersion", snapshot.schemaVersion).param("payload", snapshot.payload).update()
     }
+
+    /** Jumps from one kind to the next in the index instead of reading all events. */
+    override fun storedEventTypes(): List<StoredEventType> = db.statement(
+        """
+        WITH RECURSIVE kind AS (
+            (SELECT event_type, schema_version FROM {event} ORDER BY event_type, schema_version LIMIT 1)
+            UNION ALL
+            SELECT following.*
+              FROM kind
+             CROSS JOIN LATERAL (SELECT event_type, schema_version FROM {event}
+                                  WHERE (event_type, schema_version) > (kind.event_type, kind.schema_version)
+                                  ORDER BY event_type, schema_version LIMIT 1) following
+        )
+        SELECT * FROM kind
+        """,
+    ).query { rs, _ -> StoredEventType(rs.getString("event_type"), rs.getInt("schema_version")) }.list()
 
     override fun hasCommand(stream: StreamId, commandId: String): Boolean =
         db.statement(
@@ -309,20 +326,22 @@ class PostgresEventStore(
     private fun ResultSet.toEvent(stream: StreamId) = toRecordedEvent(stream, eventTypes, metadataMapper::readValue)
 }
 
+/** Returns null for a retired event. */
 internal fun ResultSet.toRecordedEvent(
     stream: StreamId,
     eventTypes: EventTypes,
     readMetadata: (String) -> Map<String, String>,
-): RecordedEvent<Any> = RecordedEvent(
-    stream = stream,
-    version = getLong("version"),
-    position = getLong("position"),
-    recordedAt = getObject("recorded_at", OffsetDateTime::class.java).toInstant(),
-    metadata = readMetadata(getString("metadata")),
-    event = eventTypes.deserialize(
-        SerializedEvent(getString("event_type"), getInt("schema_version"), getString("payload")),
-    ),
-    id = uuid("event_id"),
-)
+): RecordedEvent<Any>? {
+    val stored = SerializedEvent(getString("event_type"), getInt("schema_version"), getString("payload"))
+    return RecordedEvent(
+        stream = stream,
+        version = getLong("version"),
+        position = getLong("position"),
+        recordedAt = getObject("recorded_at", OffsetDateTime::class.java).toInstant(),
+        metadata = readMetadata(getString("metadata")),
+        event = eventTypes.deserialize(stored) ?: return null,
+        id = uuid("event_id"),
+    )
+}
 
 internal fun ResultSet.uuid(column: String): UUID = getObject(column, UUID::class.java)

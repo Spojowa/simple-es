@@ -8,6 +8,9 @@ import kotlin.reflect.KClass
 /** Changes the JSON of an event from one schema version to the next. */
 typealias Upcaster = (ObjectNode) -> ObjectNode
 
+/** A kind of event as it is stored. */
+data class StoredEventType(val name: String, val schemaVersion: Int)
+
 data class SerializedEvent(val type: String, val schemaVersion: Int, val payload: String)
 
 open class EventTypeException(message: String) : RuntimeException(message)
@@ -34,15 +37,24 @@ class UnknownEventException(message: String) : EventTypeException(message)
 class EventTypes private constructor(
     private val definitions: List<Definition>,
     private val mapper: JsonMapper,
+    private val retired: Set<String>,
 ) {
     private val byClass = definitions.associateBy { it.eventClass }
     private val byName = definitions.flatMap { d -> (d.aliases + d.name).map { it to d } }.toMap()
 
     init {
-        val names = definitions.flatMap { it.aliases + it.name }
+        val names = definitions.flatMap { it.aliases + it.name } + retired
         val duplicates = names.groupBy { it }.filterValues { it.size > 1 }.keys
         require(duplicates.isEmpty()) { "Event names registered more than once: $duplicates" }
         require(byClass.size == definitions.size) { "An event class is registered more than once" }
+    }
+
+    /** Everything this application writes. */
+    val current: List<StoredEventType> get() = definitions.map { StoredEventType(it.name, it.schemaVersion) }
+
+    /** Those of [stored] that this application cannot read. */
+    fun unreadable(stored: Collection<StoredEventType>): List<StoredEventType> = stored.filter {
+        it.name !in retired && (byName[it.name]?.schemaVersion ?: 0) < it.schemaVersion
     }
 
     fun serialize(event: Any): SerializedEvent {
@@ -51,7 +63,9 @@ class EventTypes private constructor(
         return SerializedEvent(definition.name, definition.schemaVersion, mapper.writeValueAsString(event))
     }
 
-    fun deserialize(stored: SerializedEvent): Any {
+    /** Returns null for a retired event. */
+    fun deserialize(stored: SerializedEvent): Any? {
+        if (stored.type in retired) return null
         val definition = byName[stored.type]
             ?: throw UnknownEventException("Event type '${stored.type}' is not registered")
         if (stored.schemaVersion > definition.schemaVersion) {
@@ -69,7 +83,7 @@ class EventTypes private constructor(
         return mapper.treeToValue(upcasted, definition.eventClass.java)
     }
 
-    operator fun plus(other: EventTypes): EventTypes = EventTypes(definitions + other.definitions, mapper)
+    operator fun plus(other: EventTypes): EventTypes = EventTypes(definitions + other.definitions, mapper, retired + other.retired)
 
     private class Definition(
         val eventClass: KClass<out Any>,
@@ -81,6 +95,17 @@ class EventTypes private constructor(
 
     class Builder(private val mapper: JsonMapper) {
         private val definitions = mutableListOf<Definition>()
+        private val retired = mutableSetOf<String>()
+
+        /**
+         * Lets the application ignore stored events whose class was deleted because they no longer matter. Aggregates
+         * and projections do not see them. They stay in the database until their stream is replaced.
+         *
+         * @param names stored names, including former ones
+         */
+        fun retired(vararg names: String) {
+            retired += names
+        }
 
         /**
          * @param name stored name; keep it when the class is renamed or moved
@@ -110,7 +135,7 @@ class EventTypes private constructor(
             definitions += Definition(eventClass, name, schemaVersion, aliases, upcasters)
         }
 
-        internal fun build() = EventTypes(definitions.toList(), mapper)
+        internal fun build() = EventTypes(definitions.toList(), mapper, retired.toSet())
     }
 
     class UpcasterBuilder {

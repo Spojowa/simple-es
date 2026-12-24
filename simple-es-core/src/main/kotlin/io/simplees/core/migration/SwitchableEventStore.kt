@@ -72,6 +72,8 @@ class SwitchableEventStore(private val old: SealableEventStore, private val new:
         }
     }
 
+    override fun storedEventTypes() = current().storedEventTypes()
+
     override fun hasCommand(stream: StreamId, commandId: String) = current().hasCommand(stream, commandId)
 
     override fun copiesOf(stream: StreamId) = current().copiesOf(stream)
