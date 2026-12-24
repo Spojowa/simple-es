@@ -84,6 +84,8 @@ Commands join a surrounding `@Transactional`. If another writer changed the aggr
 | [Administration interface](docs/administration.md) | An optional web page for events, projections and migrations |
 | [Runbooks](docs/runbooks.md) | Failed projections, deployments, erasing personal data, database upgrades |
 
+See the [changelog](CHANGELOG.md) for what may change between versions.
+
 ## Building
 
 ```bash

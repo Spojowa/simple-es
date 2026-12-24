@@ -76,17 +76,25 @@ internal class Database(
         template.query("SELECT $function(hashtextextended(?, 0))", { _ -> }, "simple-es:$tables:$name")
     }
 
-    /** Queues [stream] for every projection that handles it, whether or not this application knows them. */
-    fun schedule(stream: StreamId) {
+    /** Queues [streams] for every projection that handles them, whether or not this application knows it. */
+    fun schedule(streams: List<StreamId>) {
         statement(
             """
             INSERT INTO {projection_queue} (projection_id, stream_id, priority)
-            SELECT projection_id, :streamId, $PRIORITY_LIVE
-              FROM {projection}
-             WHERE state <> 'RETIRED' AND aggregate_types && ARRAY[:type, '*']::text[]
+            SELECT p.projection_id, s.id, $PRIORITY_LIVE
+              FROM unnest(:ids::uuid[], :types::text[]) s(id, type)
+              JOIN {projection} p ON p.state <> 'RETIRED' AND p.aggregate_types && ARRAY[s.type, '*']::text[]
             """,
-        ).param("streamId", stream.id).param("type", stream.aggregateType).update()
+        ).param("ids", array(streams.map { it.id })).param("types", array(streams.map { it.aggregateType })).update()
     }
+
+    /** For a parameter that is cast to the type of array it stands for. */
+    fun array(values: Collection<Any?>): Array<String?> = values.map { it?.toString() }.toTypedArray()
+
+    /** Takes the locks that are free and returns which those are. */
+    fun tryLockAll(names: List<String>): Set<String> = statement(
+        "SELECT name FROM unnest(:names::text[]) name WHERE pg_try_advisory_xact_lock(hashtextextended(:prefix || name, 0))",
+    ).param("names", array(names)).param("prefix", "simple-es:$tables:").query(String::class.java).set().filterNotNull().toSet()
 
     companion object {
         /**

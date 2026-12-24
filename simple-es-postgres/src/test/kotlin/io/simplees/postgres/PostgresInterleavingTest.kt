@@ -7,6 +7,7 @@ import io.simplees.core.ConcurrencyException
 import io.simplees.core.Loaded
 import io.simplees.core.NewEvent
 import io.simplees.core.RecordedEvent
+import io.simplees.core.Revision
 import io.simplees.core.Snapshotting
 import io.simplees.core.projection.AggregateProjection
 import io.simplees.core.projection.Projection
@@ -14,6 +15,7 @@ import io.simplees.core.projection.ProjectionOptions
 import io.simplees.core.projection.ProjectionRunner
 import io.simplees.core.projection.Rollout
 import io.simplees.core.store.StoreSealedException
+import io.simplees.core.store.StreamAppend
 import io.simplees.samples.Account
 import io.simplees.samples.AccountCommand
 import io.simplees.samples.AccountEvent
@@ -42,7 +44,10 @@ class PostgresInterleavingTest {
         version: Int = 1,
         rollout: Rollout = Rollout.REBUILD,
         aggregate: Aggregate<*, *, AccountEvent> = Account,
-    ) : AggregateProjection<AccountEvent>(aggregate, name, version, ProjectionOptions(rollout)) {
+        streams: Int = 1,
+    ) : AggregateProjection<AccountEvent>(
+        aggregate, name, version, ProjectionOptions(rollout, maxStreamsPerTransaction = streams),
+    ) {
         val seen = ConcurrentHashMap<UUID, List<Long>>()
 
         override fun project(id: UUID, events: List<RecordedEvent<AccountEvent>>) {
@@ -264,6 +269,110 @@ class PostgresInterleavingTest {
             it.b.getOrThrow()
             processAll(recorder)
             assertThat(recorder.versions(it.subject)).containsExactly(1, 2)
+        }
+    }
+
+    @Test
+    fun `an event stored while several streams are processed is handled once`() {
+        val recorder = Recorder("recorder", streams = 10)
+        store.projections.register(recorder)
+        race(
+            schema,
+            prepare = {
+                processAll(recorder)
+                openAccount() to openAccount()
+            },
+            a = { store, (id, _) -> accounts(store).handle(id, Deposit(5)) },
+            b = { store, _ -> store.projections.processNext(recorder) },
+        ) {
+            it.a.getOrThrow()
+            it.b.getOrThrow()
+            processAll(recorder)
+            assertThat(recorder.versions(it.subject.first)).containsExactly(1, 2, 3)
+            assertThat(recorder.versions(it.subject.second)).containsExactly(1, 2)
+        }
+    }
+
+    @Test
+    fun `workers that take several streams never handle the same event`() {
+        for (other in listOf(1, 10)) {
+            val recorder = Recorder("recorder-$other", streams = 10)
+            val same = object : Projection by recorder {
+                override val options = ProjectionOptions(maxStreamsPerTransaction = other)
+            }
+            store.projections.register(recorder)
+            race(
+                schema,
+                prepare = {
+                    processAll(recorder)
+                    openAccount() to openAccount()
+                },
+                a = { store, _ -> store.projections.processNext(recorder) },
+                b = { store, (first, second) ->
+                    accounts(store).handle(second, Deposit(5))
+                    accounts(store).handle(first, Deposit(5))
+                    store.projections.processNext(same)
+                },
+            ) {
+                it.a.getOrThrow()
+                it.b.getOrThrow()
+                processAll(recorder)
+                assertThat(recorder.versions(it.subject.first)).containsExactly(1, 2, 3)
+                assertThat(recorder.versions(it.subject.second)).containsExactly(1, 2, 3)
+            }
+        }
+    }
+
+    @Test
+    fun `processing several streams follows a history that is replaced meanwhile`() {
+        val recorder = Recorder("recorder", streams = 10)
+        store.projections.register(recorder)
+        race(
+            schema,
+            prepare = {
+                val ids = openAccount() to openAccount()
+                processAll(recorder)
+                accounts(store).handle(ids.first, Deposit(5))
+                accounts(store).handle(ids.second, Deposit(5))
+                ids
+            },
+            a = { store, _ -> store.projections.processNext(recorder) },
+            b = { store, (id, _) ->
+                store.events.replaceStream(accounts(store).streamId(id)) { events -> events.take(2).map { it.toNewEvent() } }
+            },
+        ) {
+            it.a.getOrThrow()
+            it.b.getOrThrow()
+            processAll(recorder)
+            assertThat(recorder.versions(it.subject.first)).containsExactly(1, 2)
+            assertThat(recorder.versions(it.subject.second)).containsExactly(1, 2, 3)
+        }
+    }
+
+    @Test
+    fun `appending to several streams never blocks or overwrites another writer`() {
+        race(
+            schema,
+            prepare = { listOf(openAccount(), openAccount(), UUID.randomUUID()) },
+            a = { store, ids ->
+                val streams = ids.map(accounts(store)::streamId)
+                val latest = store.events.latest(streams)
+                val deposit = listOf(NewEvent<Any>(MoneyDeposited(1)))
+                store.events.appendAll(streams.map { StreamAppend(it, latest[it]?.revision ?: Revision.NONE, deposit) })
+            },
+            b = { store, ids -> accounts(store).handle(ids[1], Deposit(5)) },
+        ) { result ->
+            val versions = result.subject.map { store.events.read(accounts(store).streamId(it)).events.map { event -> event.version } }
+            if (result.a.isSuccess) {
+                assertThat(versions[0]).containsExactly(1, 2, 3)
+                assertThat(versions[2]).containsExactly(1)
+            } else {
+                assertConflict(result.a)
+                assertThat(versions[0]).containsExactly(1, 2)
+                assertThat(versions[2]).isEmpty()
+            }
+            if (result.b.isFailure) assertConflict(result.b)
+            assertThat(versions[1]).hasSize(2 + listOf(result.a, result.b).count { it.isSuccess })
         }
     }
 

@@ -10,6 +10,7 @@ import io.simplees.core.StreamId
 import io.simplees.core.store.Snapshot
 import io.simplees.core.store.StoreSealedException
 import io.simplees.core.store.StoreState
+import io.simplees.core.store.StreamAppend
 import io.simplees.samples.Account
 import io.simplees.samples.AccountOpened
 import io.simplees.samples.AccountState
@@ -52,6 +53,33 @@ abstract class EventStoreContract {
         assertThat(events.map { it.position }).isSorted.doesNotHaveDuplicates()
         assertThat(events.first().event).isEqualTo(AccountOpened("Ada"))
         assertThat(events.first().metadata).isEqualTo(mapOf("user" to "teller-1"))
+    }
+
+    @Test
+    fun `appends to several streams, all or nothing`() {
+        accounts.handle(id, OpenAccount("Ada"))
+        val other = StreamId("account", UUID.randomUUID())
+        val unknown = StreamId("account", UUID.randomUUID())
+        val deposits = List(2) { NewEvent<Any>(MoneyDeposited(5)) }
+
+        store.appendAll(
+            listOf(
+                StreamAppend(stream, Revision(1), deposits),
+                StreamAppend(other, Revision.NONE, listOf(NewEvent<Any>(AccountOpened("Grace"))) + deposits),
+            ),
+        )
+        val latest = store.latest(listOf(stream, other, unknown))
+        assertThat(latest.keys).containsExactlyInAnyOrder(stream, other)
+        assertThat(latest.values.map { it.revision }).containsOnly(Revision(3))
+        assertThat(latest.values.map { it.events.single().version }).containsOnly(3L)
+        assertThat(accounts.load(id).state.balance).isEqualTo(10)
+        assertThat(accounts.load(other.id).state).isEqualTo(AccountState("Grace", 10))
+        assertThat(store.read(stream).events.map { it.position }).isSorted
+
+        assertThatThrownBy {
+            store.appendAll(listOf(StreamAppend(unknown, null, deposits), StreamAppend(stream, Revision(1), deposits)))
+        }.isInstanceOf(ConcurrencyException::class.java)
+        assertThat(store.latest(listOf(unknown))).isEmpty()
     }
 
     @Test

@@ -23,6 +23,24 @@ With Spring Boot a bean is enough. Implement `Projection` directly to handle sev
 
 `ProjectionOptions` sets batch size, concurrency, retries and the rollout.
 
+## Rebuilding large read models
+
+By default every aggregate is handled in a transaction of its own. A read model can take many at once, which is several
+times faster if it also writes them with few statements:
+
+```kotlin
+override val options = ProjectionOptions(maxStreamsPerTransaction = 100)
+
+override fun handleAll(streams: List<StreamEvents>) { /* one batch update for all of them */ }
+```
+
+The number adapts: it starts at 10, grows while transactions are short and shrinks when they take longer than a second. If a
+transaction fails, its aggregates are separated until only the broken ones are left out, and those are retried alone.
+
+Use this only if everything `project` does is rolled back with the transaction or can be repeated. Every aggregate
+occupies a place in PostgreSQL's lock table until the commit, so the store uses at most a quarter of that table for each
+projection and instance; `max_locks_per_transaction` makes it larger.
+
 ## New versions
 
 Never edit a projection whose results would change. Add a second one with a higher version; both run side by side.

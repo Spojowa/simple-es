@@ -16,6 +16,13 @@ fun interface CommitListener {
 /** Serialized aggregate state at [revision]. A snapshot is only a cache and can always be deleted. */
 data class Snapshot(val revision: Revision, val schemaVersion: Int, val payload: String)
 
+/** Events to append to [stream] if it is at [expected], or in any case if that is null. */
+data class StreamAppend(val stream: StreamId, val expected: Revision?, val events: List<NewEvent<Any>>) {
+    init {
+        require(events.isNotEmpty()) { "Nothing to append to $stream" }
+    }
+}
+
 interface EventStore {
     /**
      * Appends [events] atomically and schedules every projection interested in the stream.
@@ -28,6 +35,17 @@ interface EventStore {
 
     /** Reads events with versions in `(afterVersion, toVersion]`. An unknown stream is empty at [Revision.NONE]. */
     fun read(stream: StreamId, afterVersion: Long = 0, toVersion: Long = Long.MAX_VALUE): StreamSlice
+
+    /** Appends to several different streams, all or nothing. Faster than one [append] after the other. */
+    fun appendAll(appends: List<StreamAppend>) = transaction {
+        appends.forEach { append(it.stream, it.expected, it.events) }
+    }
+
+    /** The current revision and the last event of each of [streams]. Unknown streams are left out. */
+    fun latest(streams: List<StreamId>): Map<StreamId, StreamSlice> = streams.associateWith {
+        val revision = read(it, toVersion = 0).revision
+        read(it, afterVersion = revision.version - 1)
+    }.filterValues { it.revision != Revision.NONE }
 
     /**
      * Lists streams of [aggregateType] in a stable order, for example to migrate all of them. Pass the last id of one

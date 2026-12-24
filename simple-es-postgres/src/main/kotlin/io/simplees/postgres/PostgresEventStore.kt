@@ -17,6 +17,7 @@ import io.simplees.core.store.SealableEventStore
 import io.simplees.core.store.Snapshot
 import io.simplees.core.store.StoreSealedException
 import io.simplees.core.store.StoreState
+import io.simplees.core.store.StreamAppend
 import org.springframework.transaction.PlatformTransactionManager
 import org.springframework.transaction.support.TransactionSynchronization
 import org.springframework.transaction.support.TransactionSynchronizationManager
@@ -67,10 +68,51 @@ class PostgresEventStore(
         }
         if (expected == null || expected.version == 0L) createStream(stream)
         val revision = advance(stream, expected, events.size) ?: throw conflict(stream, expected)
-        val stored = insert(stream, events, afterVersion = revision.version - events.size)
-        published(stream)
+        val stored = insert(listOf(Insertion(stream, events, afterVersion = revision.version - events.size)))
+        published(listOf(stream))
         instrumentation.appended(stream, stored.size, Duration.ofNanos(System.nanoTime() - started))
         stored
+    }
+
+    override fun appendAll(appends: List<StreamAppend>): Unit = transaction {
+        if (appends.isEmpty()) return@transaction
+        val started = System.nanoTime()
+        val streams = appends.map { it.stream }
+        require(streams.distinct().size == streams.size) { "Each stream may only appear once" }
+        beginWrite()
+        val ids = db.array(streams.map { it.id })
+        // Everywhere in the order of the ids, so that two of these cannot block each other.
+        db.statement(
+            """
+            INSERT INTO {stream} (stream_id, aggregate_type, version)
+            SELECT id, type, 0 FROM unnest(:ids::uuid[], :types::text[]) s(id, type) ORDER BY id
+            ON CONFLICT (stream_id) DO NOTHING
+            """,
+        ).param("ids", ids).param("types", db.array(streams.map { it.aggregateType })).update()
+        val current = db.statement(
+            """
+            SELECT stream_id, aggregate_type, version, generation FROM {stream}
+             WHERE stream_id = ANY(:ids::uuid[]) ORDER BY stream_id FOR UPDATE
+            """,
+        ).param("ids", ids).query { rs, _ ->
+            StreamId(rs.getString("aggregate_type"), rs.uuid("stream_id")) to
+                Revision(rs.getLong("version"), rs.getInt("generation"))
+        }.list().toMap()
+        val insertions = appends.map {
+            val revision = requireNotNull(current[it.stream]) { "Stream ${it.stream.id} belongs to another aggregate type" }
+            if (it.expected != null && it.expected != revision) throw conflict(it.stream, it.expected)
+            Insertion(it.stream, it.events, afterVersion = revision.version)
+        }
+        db.statement(
+            """
+            UPDATE {stream} s SET version = s.version + a.count
+              FROM unnest(:ids::uuid[], :counts::int[]) a(id, count) WHERE s.stream_id = a.id
+            """,
+        ).param("ids", ids).param("counts", db.array(appends.map { it.events.size })).update()
+        insert(insertions)
+        published(streams)
+        val each = Duration.ofNanos((System.nanoTime() - started) / appends.size)
+        appends.forEach { instrumentation.appended(it.stream, it.events.size, each) }
     }
 
     private fun conflict(stream: StreamId, expected: Revision?): ConcurrencyException {
@@ -98,6 +140,19 @@ class PostgresEventStore(
             }
         return StreamSlice(revision, events)
     }
+
+    override fun latest(streams: List<StreamId>): Map<StreamId, StreamSlice> = db.statement(
+        """
+        SELECT s.version AS stream_version, s.generation, s.aggregate_type, s.stream_id AS id, e.*
+          FROM {stream} s
+          LEFT JOIN {event} e ON e.stream_id = s.stream_id AND e.version = s.version
+         WHERE s.stream_id = ANY(:ids::uuid[])
+        """,
+    ).param("ids", db.array(streams.map { it.id })).query { rs, _ ->
+        val stream = StreamId(rs.getString("aggregate_type"), rs.uuid("id"))
+        val event = if (rs.getObject("position") == null) null else rs.toEvent(stream)
+        stream to StreamSlice(Revision(rs.getLong("stream_version"), rs.getInt("generation")), listOfNotNull(event))
+    }.list().toMap().filterKeys(streams.toSet()::contains)
 
     override fun streams(aggregateType: String, after: UUID?, limit: Int): List<StreamId> {
         val condition = if (after == null) "" else "AND stream_id > :after"
@@ -135,9 +190,9 @@ class PostgresEventStore(
         db.statement("DELETE FROM {snapshot} WHERE stream_id = :id").param("id", stream.id).update()
         db.statement("UPDATE {stream} SET version = :version, generation = :generation WHERE stream_id = :id")
             .param("id", stream.id).param("version", revision.version).param("generation", revision.generation).update()
-        insert(stream, replacement, afterVersion = 0)
+        insert(listOf(Insertion(stream, replacement, afterVersion = 0)))
         skipForHandovers(stream, revision)
-        published(stream)
+        published(listOf(stream))
         revision
     }
 
@@ -286,20 +341,25 @@ class PostgresEventStore(
             .optional().orElse(null)
     }
 
-    private fun insert(stream: StreamId, events: List<NewEvent<Any>>, afterVersion: Long): List<RecordedEvent<Any>> {
-        if (events.isEmpty()) return emptyList()
-        // Taken while the stream is locked, so positions increase within a stream.
+    private class Insertion(val stream: StreamId, val events: List<NewEvent<Any>>, val afterVersion: Long)
+
+    private fun insert(insertions: List<Insertion>): List<RecordedEvent<Any>> {
+        val count = insertions.sumOf { it.events.size }
+        if (count == 0) return emptyList()
+        // Taken while the streams are locked, so positions increase within a stream.
         val positions = db.statement("SELECT nextval('{position_seq}') FROM generate_series(1, :count)")
-            .param("count", events.size).query(Long::class.java).list().filterNotNull().sorted()
+            .param("count", count).query(Long::class.java).list().filterNotNull().sorted().iterator()
         val now = clock.instant()
-        val stored = events.mapIndexed { index, new ->
-            val time = (new.recordedAt ?: now).truncatedTo(ChronoUnit.MICROS)
-            RecordedEvent(stream, afterVersion + index + 1, positions[index], time, new.metadata, new.event, new.id)
+        val stored = insertions.flatMap {
+            it.events.mapIndexed { index, new ->
+                val time = (new.recordedAt ?: now).truncatedTo(ChronoUnit.MICROS)
+                RecordedEvent(it.stream, it.afterVersion + index + 1, positions.next(), time, new.metadata, new.event, new.id)
+            }
         }
         val rows = stored.map {
             val event = eventTypes.serialize(it.event)
             arrayOf<Any>(
-                stream.id, it.version, it.position, event.type, event.schemaVersion,
+                it.stream.id, it.version, it.position, event.type, event.schemaVersion,
                 it.recordedAt.atOffset(ZoneOffset.UTC), metadataMapper.writeValueAsString(it.metadata), event.payload, it.id,
             )
         }
@@ -316,10 +376,10 @@ class PostgresEventStore(
         return stored
     }
 
-    private fun published(stream: StreamId) {
-        db.schedule(stream)
+    private fun published(streams: List<StreamId>) {
+        db.schedule(streams)
         TransactionSynchronizationManager.registerSynchronization(object : TransactionSynchronization {
-            override fun afterCommit() = listeners.forEach { it.onCommit(stream) }
+            override fun afterCommit() = streams.forEach { stream -> listeners.forEach { it.onCommit(stream) } }
         })
     }
 

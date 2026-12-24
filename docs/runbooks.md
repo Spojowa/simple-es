@@ -48,6 +48,23 @@ A version is not promoted while one of its aggregates fails. Set `autoPromote = 
 3. Call `cutOver()`. Writes fail with `StoreSealedException` for a moment. If it cannot finish in time, the old store is
    opened again and you can repeat it.
 
+### How long it takes
+
+Up to 100 aggregates are copied in one transaction, adapting to the speed of the database. On a laptop with PostgreSQL in
+Docker and 10 small events per aggregate, that copied 5,000 aggregates per second with the default `concurrency` of 2, and
+10,000 with up to 1000 per transaction and a concurrency of 8. Measure with your own data: larger events, more indexes and a
+remote database are slower.
+
+```kotlin
+StoreMigration("v2", old, oldProjections, new, ProjectionOptions(maxStreamsPerTransaction = 1000, concurrency = 8))
+```
+
+Each worker uses a connection, and one more if the new store is in another database. Raise
+`simple-es.projections.max-concurrency` as well. The application competes for the same database, so start low and watch the
+response times. `pause` stops the copying at any time, and `resume` continues where it was.
+
+### Aborting
+
 To abort before step 3, retire the replication and delete the new tables. **After step 3 there is no way back**, because
 new events exist only in the new store. Take a backup first, and keep the old tables until you are sure.
 

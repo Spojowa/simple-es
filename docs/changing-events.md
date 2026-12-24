@@ -31,7 +31,17 @@ Stored events are facts and stay as they are. Prefer the first option in this li
    ```
 
    The originals move to an archive table. Read models replay the aggregate; projections with side effects do not.
-   `EventStore.streams` lists the aggregates to go through.
+   To go through all aggregates, take them in pages and put each page in a transaction:
+
+   ```kotlin
+   var page = store.streams("account", limit = 100)
+   while (page.isNotEmpty()) {
+       store.transaction { page.forEach { store.replaceStream(it, ::corrected) } }
+       page = store.streams("account", after = page.last().id, limit = 100)
+   }
+   ```
+
+   Pages are sorted by id, so these transactions cannot block each other. For millions of aggregates, a new store is faster.
 
 6. **Move to a new store** to transform everything, or to change to another database. `StoreMigration` copies all events
    and follows new ones while the application keeps working. See [the runbook](runbooks.md#move-to-a-new-store).
