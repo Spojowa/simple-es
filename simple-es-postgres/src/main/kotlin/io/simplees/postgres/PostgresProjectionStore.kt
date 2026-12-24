@@ -53,13 +53,15 @@ class PostgresProjectionStore(
             }
             db.statement(
                 """
-                INSERT INTO {projection} (name, version, aggregate_types, rollout, state, start_position, backfilled_at)
-                VALUES (:name, :version, :types, :rollout, :state,
+                INSERT INTO {projection} (name, version, aggregate_types, rollout, state, paused, start_position,
+                                          backfilled_at)
+                VALUES (:name, :version, :types, :rollout, :state, :paused,
                         ${if (handover) "nextval('{position_seq}')" else "NULL"}, ${if (handover) "now()" else "NULL"})
                 """,
             ).param("name", projection.id.name).param("version", projection.id.version)
                 .param("types", projection.aggregateTypes.toTypedArray())
-                .param("rollout", projection.options.rollout.name).param("state", state.name).update()
+                .param("rollout", projection.options.rollout.name).param("state", state.name)
+                .param("paused", projection.options.startPaused).update()
         }
     }
 

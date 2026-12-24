@@ -25,8 +25,6 @@ internal class ProjectionHealthIndicator(private val store: ProjectionStore) :
     }
 }
 
-enum class ProjectionAction { PAUSE, RESUME, PROMOTE, HANDOVER, RETIRE, RETRY, SKIP, REPLAY }
-
 /** Shows and administers projections. Projections are named like `balances@v1`, streams like `account/<id>`. */
 @Endpoint(id = "simplees")
 class ProjectionsEndpoint(private val store: ProjectionStore) {
@@ -39,22 +37,8 @@ class ProjectionsEndpoint(private val store: ProjectionStore) {
 
     /** Without a [stream], `RETRY` and `REPLAY` apply to all of them. */
     @WriteOperation
-    fun act(@Selector projection: String, action: ProjectionAction, stream: String?, toVersion: Long?) {
-        val id = ProjectionId.parse(projection)
-        val target = stream?.let(StreamId::parse)
-        when (action) {
-            ProjectionAction.PAUSE -> store.pause(id)
-            ProjectionAction.RESUME -> store.resume(id)
-            ProjectionAction.PROMOTE -> store.promote(id)
-            ProjectionAction.HANDOVER -> store.handover(id)
-            ProjectionAction.RETIRE -> store.retire(id)
-            ProjectionAction.RETRY -> if (target == null) store.retryFailed(id) else store.retry(id, target)
-            ProjectionAction.REPLAY -> if (target == null) store.replayAll(id) else store.replay(id, target)
-            ProjectionAction.SKIP -> store.skip(
-                id, requireNotNull(target) { "stream is required" }, requireNotNull(toVersion) { "toVersion is required" },
-            )
-        }
-    }
+    fun act(@Selector projection: String, action: ProjectionAction, stream: String?, toVersion: Long?) =
+        action.execute(store, ProjectionId.parse(projection), stream?.let(StreamId::parse), toVersion)
 
     class ProjectionView(status: ProjectionStatus) {
         val id = status.id.toString()

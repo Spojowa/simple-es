@@ -8,11 +8,13 @@ import io.simplees.core.projection.Projection
 import io.simplees.core.projection.ProjectionId
 import io.simplees.core.projection.ProjectionOptions
 import io.simplees.core.projection.ProjectionState
+import io.simplees.core.projection.ProjectionStatus
 import io.simplees.core.projection.ProjectionStore
 import io.simplees.core.projection.Rollout
 import io.simplees.core.projection.caughtUp
 import io.simplees.core.store.EventStore
 import io.simplees.core.store.SealableEventStore
+import io.simplees.core.store.StoreState
 import java.time.Duration
 
 /**
@@ -36,6 +38,11 @@ class StoreMigration(
     options: ProjectionOptions = ProjectionOptions(),
     private val transform: (RecordedEvent<Any>) -> List<NewEvent<Any>> = { listOf(it.toNewEvent()) },
 ) {
+    val name: String = name
+
+    /** Whether the old store is still in use, and how far the replication is, null if it has not been started. */
+    fun status(): Pair<StoreState, ProjectionStatus?> = source.state() to sourceProjections.status(replication.id)
+
     init {
         require(options.rollout == Rollout.REBUILD) { "Replication has to start from the first event" }
     }

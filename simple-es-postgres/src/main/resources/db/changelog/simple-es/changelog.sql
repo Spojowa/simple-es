@@ -120,3 +120,15 @@ CREATE INDEX IF NOT EXISTS ${es.prefix}event_source_idx ON ${es.tables}event ((m
     WHERE metadata ->> 'source-stream' IS NOT NULL;
 -- Without the column the remaining indexes do no harm, so a rollback leaves them.
 --rollback ALTER TABLE ${es.tables}event DROP COLUMN event_id; ALTER TABLE ${es.tables}event_archive DROP COLUMN event_id;
+
+--changeset simple-es:4-administration
+CREATE INDEX IF NOT EXISTS ${es.prefix}stream_created_idx ON ${es.tables}stream (created_at, stream_id);
+CREATE TABLE ${es.tables}admin_log (
+    entry_id    BIGINT      GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    occurred_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    username    TEXT        NOT NULL,
+    action      TEXT        NOT NULL,
+    target      TEXT        NOT NULL,
+    error       TEXT
+);
+--rollback DROP TABLE ${es.tables}admin_log;

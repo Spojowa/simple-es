@@ -206,6 +206,19 @@ abstract class ProjectionContract {
     }
 
     @Test
+    fun `a projection can wait to be launched`() {
+        open(ada, 5)
+        val projection = BalanceProjection(options = ProjectionOptions(startPaused = true))
+        val runner = runner(projection)
+        runner.runUntilIdle()
+        assertThat(projection.balances).isEmpty()
+
+        store.projections.resume(projection.id)
+        runner.runUntilIdle()
+        assertThat(projection.balances).isEqualTo(mapOf(ada to 5L))
+    }
+
+    @Test
     fun `side effects cannot be replayed`() {
         val recorder = Recorder()
         store.projections.register(recorder)

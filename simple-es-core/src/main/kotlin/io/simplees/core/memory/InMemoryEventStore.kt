@@ -200,6 +200,7 @@ class InMemoryEventStore(
                 handover -> ProjectionState.STANDBY
                 else -> ProjectionState.BUILDING
             },
+            paused = projection.options.startPaused,
             startPosition = if (handover) nextPosition() else null,
         )
         put(registered)

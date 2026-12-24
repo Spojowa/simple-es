@@ -1,7 +1,7 @@
 # Runbooks
 
-Actions are methods of `ProjectionStore`; most are also available through the
-[Actuator endpoint](configuration.md#actuator-endpoint). The SQL assumes the default table prefix `es_`.
+Actions are methods of `ProjectionStore`. They are also available in the
+[administration interface](administration.md) and through the [Actuator endpoint](configuration.md#actuator-endpoint). The SQL assumes the default table prefix `es_`.
 
 ## A projection has failed
 

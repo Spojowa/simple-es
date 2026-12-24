@@ -45,6 +45,7 @@ enum class Rollout {
  * @property concurrency streams processed at the same time by one application instance
  * @property maxAttempts failures after which a stream is parked until a new event arrives or
  *   [ProjectionStore.retryFailed] is called
+ * @property startPaused register the projection without processing anything until [ProjectionStore.resume] is called
  * @property autoPromote make a [Rollout.REBUILD] version live as soon as it has caught up
  */
 data class ProjectionOptions(
@@ -56,6 +57,7 @@ data class ProjectionOptions(
     val initialBackoff: Duration = Duration.ofSeconds(1),
     val maxBackoff: Duration = Duration.ofMinutes(5),
     val autoPromote: Boolean = true,
+    val startPaused: Boolean = false,
 ) {
     init {
         require(batchSize > 0 && backfillBatchSize > 0) { "Batch sizes must be positive" }

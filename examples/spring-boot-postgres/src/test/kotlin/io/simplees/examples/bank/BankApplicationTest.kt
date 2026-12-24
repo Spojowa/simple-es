@@ -59,6 +59,14 @@ class BankApplicationTest(@param:Autowired private val accounts: Accounts) {
     }
 
     @Test
+    fun `the administration interface asks for a login`() {
+        val answer = http.get().uri("/simple-es/").retrieve().toEntity<String>()
+
+        assertThat(answer.statusCode).isEqualTo(HttpStatus.FOUND)
+        assertThat(answer.headers.location).hasPath("/login")
+    }
+
+    @Test
     fun `transfers money and updates the overview`() {
         val ada = open("Ada", cents = 100_00)
         val grace = open("Grace")

@@ -11,6 +11,8 @@
 | `simple-es.projections.max-concurrency` | `4` | Streams processed at once, each using one connection |
 | `simple-es.metrics.interval` | `15s` | How often the state of the projections is measured |
 
+The properties of the web interface are described [there](administration.md#set-up).
+
 The application contributes beans: one or more `EventTypes`, an `AggregateRepository` per aggregate, and any `Projection`
 and `ProcessManager`. Every bean of the library can be replaced by one of your own.
 

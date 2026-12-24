@@ -7,6 +7,7 @@ Event sourcing for Kotlin and Spring, stored in PostgreSQL.
 | `simple-es-core` | Aggregates, process managers, projections, event versioning, and an in-memory store for tests. No Spring. |
 | `simple-es-postgres` | The PostgreSQL store, built on Spring JDBC, with its schema managed by Liquibase. |
 | `simple-es-spring-boot-starter` | Auto-configuration for Spring Boot 4, with metrics and an Actuator endpoint. |
+| `simple-es-admin` | Optional web interface for administrators. |
 | `simple-es-test` | Helpers for testing aggregates and event schemas. |
 
 Needs Java 17 or later. Tested with PostgreSQL 15, 18 and 19.
@@ -80,6 +81,7 @@ Commands join a surrounding `@Transactional`. If another writer changed the aggr
 | [Changing events](docs/changing-events.md) | Schema versions, retired events, rewriting history, moving to a new store |
 | [Testing](docs/testing.md) | Aggregates, projections and event schemas |
 | [Configuration](docs/configuration.md) | Properties, use without Spring Boot, metrics, the Actuator endpoint |
+| [Administration interface](docs/administration.md) | An optional web page for events, projections and migrations |
 | [Runbooks](docs/runbooks.md) | Failed projections, deployments, erasing personal data, database upgrades |
 
 ## Building
@@ -88,7 +90,7 @@ Commands join a surrounding `@Transactional`. If another writer changed the aggr
 ./gradlew build
 ```
 
-Needs a JDK 27 and a running Docker for Testcontainers. The published library still runs on Java 17. `./gradlew publishToMavenLocal` makes the library available to
+Needs a JDK 27, Node.js 22 or newer for the administration interface, and a running Docker for Testcontainers. The published library still runs on Java 17. `./gradlew publishToMavenLocal` makes the library available to
 other local projects.
 
 To run the tests on another version of PostgreSQL, add for example `-PpostgresVersion=18`.

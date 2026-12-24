@@ -91,7 +91,7 @@ class PostgresIntegrationTest {
         schema.migrate(dataSource)
         schema.verify(dataSource)
         PostgresSchema("bank", "c_").also { it.migrate(dataSource) }.verify(dataSource)
-        jdbc.execute("ALTER TABLE ${schema.tablePrefix}event DROP COLUMN event_id")
+        jdbc.execute("DROP TABLE ${schema.tablePrefix}admin_log")
         assertThatThrownBy { schema.verify(dataSource) }.hasMessageContaining("missing or outdated")
     }
 
