@@ -62,3 +62,15 @@ jobs:
         with:
           name: test-reports-postgres-${{ matrix.version }}
           path: "**/build/reports/tests/"
+
+  # The only check that main requires, so that the jobs above can change without touching the settings on GitHub.
+  passed:
+    name: CI passed
+    needs: [build, postgres]
+    if: always() # A skipped job would count as passed.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: test "$RESULTS" = "success success"
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
