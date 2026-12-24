@@ -7,6 +7,6 @@ application {
 }
 
 dependencies {
-    implementation("io.simplees:simple-es-postgres")
-    implementation(project(":support"))
+    implementation(project(":simple-es-postgres"))
+    implementation(project(":examples:support"))
 }

@@ -3,11 +3,11 @@
 An application moves to a new event store while four threads keep using it.
 
 ```bash
-../gradlew :store-migration:run
+./gradlew :examples:store-migration:run
 ```
 
 ```bash
-../gradlew :store-migration:test
+./gradlew :examples:store-migration:test
 ```
 
 An earlier release wrote the location of every parcel every few minutes. Those events are useless and fill the store, so

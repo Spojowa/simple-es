@@ -171,5 +171,5 @@ It passes the same contract tests as the PostgreSQL store.
 ./gradlew build
 ```
 
-Needs a JDK 21 and a running Docker for Testcontainers. `./gradlew publishToMavenLocal` makes the library available to
+Needs a JDK 27 and a running Docker for Testcontainers. The published library still runs on Java 17. `./gradlew publishToMavenLocal` makes the library available to
 other local projects.

@@ -7,6 +7,6 @@ application {
 }
 
 dependencies {
-    implementation("io.simplees:simple-es-core")
+    implementation(project(":simple-es-core"))
     runtimeOnly("org.slf4j:slf4j-nop")
 }

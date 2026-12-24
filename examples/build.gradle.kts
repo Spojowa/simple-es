@@ -1,16 +1,10 @@
 import org.jetbrains.kotlin.gradle.dsl.KotlinJvmProjectExtension
 
-plugins {
-    alias(libs.plugins.kotlin.jvm) apply false
-    alias(libs.plugins.kotlin.spring) apply false
-    alias(libs.plugins.spring.boot) apply false
-}
-
 subprojects {
     apply(plugin = "org.jetbrains.kotlin.jvm")
 
     extensions.configure<KotlinJvmProjectExtension> {
-        jvmToolchain(21)
+        jvmToolchain(27)
         compilerOptions {
             freeCompilerArgs.add("-Xjsr305=strict")
             allWarningsAsErrors.set(true)
@@ -18,6 +12,7 @@ subprojects {
     }
     dependencies {
         "implementation"(platform(rootProject.libs.spring.boot.bom))
+        "implementation"(platform(rootProject.libs.kotlin.bom)) // Newer than the version Spring Boot manages.
         "testImplementation"("org.junit.jupiter:junit-jupiter")
         "testImplementation"("org.assertj:assertj-core")
         "testRuntimeOnly"("org.junit.platform:junit-platform-launcher")

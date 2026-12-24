@@ -14,24 +14,25 @@ Start with `in-memory`; the others build on the same ideas.
 
 ## Running
 
-You need a JDK 21, and Docker for all but the first. Run everything from this directory:
+You need a JDK 27, and Docker for all but the first. Run everything from the root of the repository:
 
 ```bash
-cd examples
+./gradlew :examples:in-memory:run
 ```
 
 ```bash
-../gradlew :in-memory:run
-```
-
-```bash
-../gradlew test
+./gradlew :examples:in-memory:test
 ```
 
 The console examples start a throwaway PostgreSQL by themselves and remove it when they finish.
 
+## In IntelliJ IDEA
+
+Open the root of the repository, not one of the examples. They are part of the same Gradle build, so they are imported
+together with the library. "Link Gradle Project" is not needed, and does not work for a single example.
+
 ## Which library version is used
 
-`includeBuild("..")` in [settings.gradle.kts](settings.gradle.kts) builds the library from the sources in this
-repository, so a change to the library is picked up by the next run and nothing has to be published. In your own project,
-depend on `io.simplees:simple-es-spring-boot-starter`, or on `simple-es-core` alone, with a version.
+The examples use the library's sources from this repository, so a change to the library is picked up by the next run and
+nothing has to be published. In your own project, depend on `io.simplees:simple-es-spring-boot-starter`, or on
+`simple-es-core` alone, with a version.
