@@ -3,11 +3,11 @@
 The second release of an application has to live with events written by the first.
 
 ```bash
-../gradlew :event-versioning:run
+./gradlew :examples:event-versioning:run
 ```
 
 ```bash
-../gradlew :event-versioning:test
+./gradlew :examples:event-versioning:test
 ```
 
 The output prints the rows of the event table before and after each step.

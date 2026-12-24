@@ -3,11 +3,11 @@
 Two releases of an application, one after the other, on the same database.
 
 ```bash
-../gradlew :projection-rollout:run
+./gradlew :examples:projection-rollout:run
 ```
 
 ```bash
-../gradlew :projection-rollout:test
+./gradlew :examples:projection-rollout:test
 ```
 
 ## What happens

@@ -1,9 +1,9 @@
 [versions]
-# Kotlin follows the version managed by Spring Boot.
-kotlin = "2.4.21"
+kotlin = "2.5.0"
 spring-boot = "4.2.1"
 
 [libraries]
+kotlin-bom = { module = "org.jetbrains.kotlin:kotlin-bom", version.ref = "kotlin" }
 spring-boot-bom = { module = "org.springframework.boot:spring-boot-dependencies", version.ref = "spring-boot" }
 
 [plugins]

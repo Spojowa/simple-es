@@ -3,11 +3,11 @@
 Students request seats in courses. No database, no Spring, no Docker.
 
 ```bash
-../gradlew :in-memory:run
+./gradlew :examples:in-memory:run
 ```
 
 ```bash
-../gradlew :in-memory:test
+./gradlew :examples:in-memory:test
 ```
 
 ## What to look at

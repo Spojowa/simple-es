@@ -1,22 +1,29 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.dsl.KotlinJvmProjectExtension
+import org.jetbrains.kotlin.gradle.dsl.KotlinVersion
 
 plugins {
     alias(libs.plugins.kotlin.jvm) apply false
+    alias(libs.plugins.kotlin.spring) apply false
+    alias(libs.plugins.spring.boot) apply false
 }
 
-subprojects {
+// The published modules. The examples are set up in examples/build.gradle.kts.
+configure(subprojects.filter { it.name.startsWith("simple-es-") }) {
     apply(plugin = "org.jetbrains.kotlin.jvm")
     apply(plugin = "java-library")
     apply(plugin = "java-test-fixtures")
     apply(plugin = "maven-publish")
 
     extensions.configure<KotlinJvmProjectExtension> {
-        jvmToolchain(21)
+        jvmToolchain(27)
         compilerOptions {
             // Spring Boot 4 supports Java 17, so the library does too.
             jvmTarget.set(JvmTarget.JVM_17)
-            freeCompilerArgs.add("-Xjsr305=strict")
+            freeCompilerArgs.addAll("-Xjsr305=strict", "-Xjdk-release=17")
+            // Spring Boot 4.2 applications get the Kotlin 2.4 standard library, so nothing newer may be used.
+            languageVersion.set(KotlinVersion.KOTLIN_2_4)
+            apiVersion.set(KotlinVersion.KOTLIN_2_4)
             allWarningsAsErrors.set(true)
         }
     }

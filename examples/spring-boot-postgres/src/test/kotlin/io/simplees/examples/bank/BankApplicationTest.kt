@@ -16,7 +16,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer
 import java.util.UUID
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-class BankApplicationTest(@Autowired private val accounts: Accounts) {
+class BankApplicationTest(@param:Autowired private val accounts: Accounts) {
     @TestConfiguration
     class Database {
         @Bean

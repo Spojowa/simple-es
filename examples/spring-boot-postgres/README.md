@@ -3,14 +3,14 @@
 A REST application with accounts and transfers between them.
 
 ```bash
-../gradlew :spring-boot-postgres:bootRun
+./gradlew :examples:spring-boot-postgres:bootRun
 ```
 
 Spring Boot starts the database from [compose.yaml](compose.yaml) and stops it with the application. The data is still
 there next time. The port is 8080; set the environment variable `SERVER_PORT` for another one.
 
 ```bash
-../gradlew :spring-boot-postgres:test
+./gradlew :examples:spring-boot-postgres:test
 ```
 
 ## Try it
@@ -48,7 +48,7 @@ curl -s localhost:8080/transfers -H 'content-type: application/json' -d '{"from"
 A transfer to an id that does not exist fails, and the money goes back to the sender. The sender's history then shows both
 the withdrawal and the refund.
 
-To look at the tables, run this in the `spring-boot-postgres` directory while the application is running:
+To look at the tables, run this in the `examples/spring-boot-postgres` directory while the application is running:
 
 ```bash
 docker compose exec postgres psql -U bank -c 'SELECT version, event_type, payload FROM events.es_event ORDER BY position'
